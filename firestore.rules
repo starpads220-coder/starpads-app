@@ -451,7 +451,7 @@ service cloud.firestore {
     }
     match /inventoryTransactions/{transactionId} {
       allow read: if hasAnyRole(['ADMIN', 'FINANCE', 'FINANCIAL_MANAGER', 'SALES_MANAGER', 'SALES_STAFF', 'STORE_MANAGER', 'PRODUCTION_SUPERVISOR']);
-      allow create: if hasAnyRole(['ADMIN', 'FINANCE', 'FINANCIAL_MANAGER'])
+      allow create: if hasAnyRole(['ADMIN', 'FINANCE', 'FINANCIAL_MANAGER', 'STORE_MANAGER', 'PRODUCTION_SUPERVISOR'])
         && request.resource.data.createdBy == request.auth.uid
         && request.resource.data.type in ['raw_material_purchase', 'raw_material_opening', 'raw_material_loss', 'raw_to_wip', 'raw_from_wip', 'wip_conversion_cost', 'wip_opening', 'wip_to_finished', 'wip_wastage', 'finished_goods_opening', 'finished_goods_sale', 'finished_goods_loss', 'inventory_supplier_payment']
         && request.resource.data.date is string
@@ -463,7 +463,7 @@ service cloud.firestore {
         && request.resource.data.get('unitCost', 0) is number && request.resource.data.get('unitCost', 0) >= 0
         && (!request.resource.data.keys().hasAny(['material']) || (request.resource.data.material is string && request.resource.data.material.size() > 0 && request.resource.data.material.size() <= 80))
         && (!request.resource.data.keys().hasAny(['settlementCode']) || request.resource.data.settlementCode in ['1000', '1030', '2110', '3060']);
-      allow update: if hasAnyRole(['ADMIN', 'FINANCE', 'FINANCIAL_MANAGER'])
+      allow update: if hasAnyRole(['ADMIN', 'FINANCE', 'FINANCIAL_MANAGER', 'STORE_MANAGER', 'PRODUCTION_SUPERVISOR'])
         && request.resource.data.createdBy == resource.data.createdBy
         && request.resource.data.createdAt == resource.data.createdAt
         && request.resource.data.type in ['raw_material_purchase', 'raw_material_opening', 'raw_material_loss', 'raw_to_wip', 'raw_from_wip', 'wip_conversion_cost', 'wip_opening', 'wip_to_finished', 'wip_wastage', 'finished_goods_opening', 'finished_goods_sale', 'finished_goods_loss', 'inventory_supplier_payment']
