@@ -121,15 +121,16 @@ export default function ManufacturingInventoryPage() {
       const simulated = [...inventory.data, { ...candidate, id: "new" }];
       const issue = inventoryHistoryIssue(simulated);
       if (issue) throw new Error(issue);
+      const saved = Object.fromEntries(Object.entries(candidate).filter(([, value]) => value !== undefined));
       if (form.action === "completed" && selectedFinishedEntry) {
         const atomicWrite = writeBatch(db);
         const inventoryRef = doc(collection(db, "inventoryTransactions"));
         const stockInRef = doc(collection(db, "stockIns"));
-        atomicWrite.set(inventoryRef, { ...candidate, productionEntryId: selectedFinishedEntry.id, packVariant: form.packVariant, workflowVersion: 3, createdAt: Timestamp.now(), createdBy: userRole?.uid ?? "" });
+        atomicWrite.set(inventoryRef, { ...saved, productionEntryId: selectedFinishedEntry.id, packVariant: form.packVariant, workflowVersion: 3, createdAt: Timestamp.now(), createdBy: userRole?.uid ?? "" });
         atomicWrite.set(stockInRef, { date: selectedFinishedEntry.date, batchRef: selectedFinishedEntry.batchRef, packSize: "ONE_PACK", packVariant: form.packVariant, quantity: selectedFinishedEntry.actualPieces, receivedBy: selectedFinishedEntry.employeeId, notes: `Automatically moved from STG-10 and valued as ${form.packVariant === "MAX" ? "Maxi" : "Standard"}.`, productionEntryId: selectedFinishedEntry.id, inventoryTransactionId: inventoryRef.id, createdAt: Timestamp.now() });
         atomicWrite.update(doc(db, "productionEntries", selectedFinishedEntry.id), { movedToStockAt: Timestamp.now(), inventoryValuedAt: Timestamp.now(), inventoryTransactionId: inventoryRef.id, stockInId: stockInRef.id, packVariant: form.packVariant, unitInventoryValue: unitCost });
         await atomicWrite.commit();
-      } else await addDoc(collection(db, "inventoryTransactions"), { ...candidate, workflowVersion: 2, createdAt: Timestamp.now(), createdBy: userRole?.uid ?? "" });
+      } else await addDoc(collection(db, "inventoryTransactions"), { ...saved, workflowVersion: 2, createdAt: Timestamp.now(), createdBy: userRole?.uid ?? "" });
       const actionLabel = ACTIONS.find(item => item.id === form.action)?.label;
       setForm(blank()); // clear form so reopening shows a fresh record and avoids accidental duplicate submissions
       setMessage(`${actionLabel} recorded successfully.`);

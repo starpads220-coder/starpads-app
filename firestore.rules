@@ -148,6 +148,13 @@ service cloud.firestore {
           && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['stageId', 'batchRef']) || isCanonicalProductionEntry(request.resource.data)))
         || (hasRole('STORE_MANAGER')
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['movedToStockAt', 'inventoryValuedAt', 'inventoryTransactionId', 'stockInId', 'packVariant', 'unitInventoryValue']))
+        || (hasRole('FINANCE')
+          && resource.data.stageId == 'STG-10'
+          && resource.data.get('movedToStockAt', null) == null
+          && request.resource.data.movedToStockAt is timestamp
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['movedToStockAt', 'inventoryValuedAt', 'inventoryTransactionId', 'stockInId', 'packVariant', 'unitInventoryValue'])
+          && !exists(/databases/$(database)/documents/stockIns/$(request.resource.data.stockInId))
+          && getAfter(/databases/$(database)/documents/stockIns/$(request.resource.data.stockInId)).data.productionEntryId == entryId)
         || (hasAnyRole(['FINANCE', 'FINANCIAL_MANAGER'])
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['paymentStatus', 'paymentId']));
       allow delete: if isAdmin();
@@ -292,7 +299,28 @@ service cloud.firestore {
     // ============================================================
     match /stockIns/{stockInId} {
       allow read: if isAuthenticated();
-      allow create: if hasAnyRole(['ADMIN', 'STORE_MANAGER', 'PRODUCTION_SUPERVISOR']);
+      function isFinishedGoodsValuation() {
+        let stock = request.resource.data;
+        let productionPath = /databases/$(database)/documents/productionEntries/$(stock.productionEntryId);
+        let inventoryPath = /databases/$(database)/documents/inventoryTransactions/$(stock.inventoryTransactionId);
+        let production = getAfter(productionPath).data;
+        let valuation = getAfter(inventoryPath).data;
+        return get(productionPath).data.get('movedToStockAt', null) == null
+          && production.stageId == 'STG-10'
+          && production.movedToStockAt is timestamp
+          && production.stockInId == stockInId
+          && production.inventoryTransactionId == stock.inventoryTransactionId
+          && stock.quantity == production.actualPieces
+          && stock.batchRef == production.batchRef
+          && stock.packSize == 'ONE_PACK'
+          && !exists(inventoryPath)
+          && valuation.type == 'wip_to_finished'
+          && valuation.productionEntryId == stock.productionEntryId
+          && valuation.createdBy == request.auth.uid;
+      }
+
+      allow create: if hasAnyRole(['ADMIN', 'STORE_MANAGER', 'PRODUCTION_SUPERVISOR'])
+        || (hasAnyRole(['FINANCE', 'FINANCIAL_MANAGER']) && isFinishedGoodsValuation());
       allow update, delete: if isAdmin();
     }
 
