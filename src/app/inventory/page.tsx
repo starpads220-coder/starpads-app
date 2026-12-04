@@ -130,7 +130,9 @@ export default function ManufacturingInventoryPage() {
         atomicWrite.update(doc(db, "productionEntries", selectedFinishedEntry.id), { movedToStockAt: Timestamp.now(), inventoryValuedAt: Timestamp.now(), inventoryTransactionId: inventoryRef.id, stockInId: stockInRef.id, packVariant: form.packVariant, unitInventoryValue: unitCost });
         await atomicWrite.commit();
       } else await addDoc(collection(db, "inventoryTransactions"), { ...candidate, workflowVersion: 2, createdAt: Timestamp.now(), createdBy: userRole?.uid ?? "" });
-      setMessage(`${ACTIONS.find(item => item.id === form.action)?.label} recorded successfully.`);
+      const actionLabel = ACTIONS.find(item => item.id === form.action)?.label;
+      setForm(blank()); // clear form so reopening shows a fresh record and avoids accidental duplicate submissions
+      setMessage(`${actionLabel} recorded successfully.`);
       setShowForm(false);
     } catch (error) { setMessage(error instanceof Error ? error.message : "Unable to record inventory activity."); }
     finally { setSaving(false); }
