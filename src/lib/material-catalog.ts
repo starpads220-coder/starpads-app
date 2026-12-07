@@ -1,5 +1,5 @@
-export type StockUnit = "metre" | "kilogram" | "piece" | "litre" | "pack" | "box" | "bundle";
-export type PurchaseUnit = "roll" | "bag" | "bale" | "box" | "pack" | "cone" | "bundle" | "piece" | "metre" | "kilogram" | "litre";
+export type StockUnit = "metre" | "kilogram" | "piece" | "litre" | "pack" | "box" | "bundle" | "dozen";
+export type PurchaseUnit = "roll" | "bag" | "bale" | "box" | "pack" | "cone" | "bundle" | "piece" | "metre" | "kilogram" | "litre" | "dozen";
 
 export interface MaterialDefinition {
   code: string;
@@ -19,6 +19,7 @@ export const MATERIAL_CATALOG: MaterialDefinition[] = [
   { code: "THREAD", name: "Threads", category: "Sewing", stockUnit: "box", purchaseUnit: "box", accountCode: "1240", reorderLevel: 5 },
   { code: "PACKAGING_PAPER", name: "Packaging Paper", category: "Packaging", stockUnit: "bundle", purchaseUnit: "bundle", accountCode: "1270", reorderLevel: 10 },
   { code: "POLYBAG", name: "Packaging Polythene", category: "Packaging", stockUnit: "bundle", purchaseUnit: "bundle", accountCode: "1270", reorderLevel: 10 },
+  { code: "DOUBLE_TAPE", name: "Double Tape", category: "Fastening", stockUnit: "dozen", purchaseUnit: "dozen", accountCode: "1240", reorderLevel: 0 },
 ];
 
 export const materialDefinition = (code?: string) => MATERIAL_CATALOG.find(item => item.code === code) ?? MATERIAL_CATALOG[0];
