@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo, useCallback, useEffect, useRef } from "react";
+import { useState, useMemo, useEffect, useRef } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   collection,
@@ -18,7 +18,7 @@ import { db } from "@/lib/firebase";
 import { StockIn, StockOut, PackSize, Batch, ProductionEntry } from "@/types";
 import { RouteGuard } from "@/components/auth/RouteGuard";
 import { PACK_SIZES } from "@/types";
-import { useCollectionQuery } from "@/hooks/use-firestore-query";
+import { useCollectionQuery, useRealtimeCollection } from "@/hooks/use-firestore-query";
 import { ChartCard } from "@/components/ui/ChartCard";
 import { RadialProgress } from "@/components/ui/RadialProgress";
 import { PieWithLegendChart } from "@/components/charts/PieWithLegendChart";
@@ -29,8 +29,7 @@ import { showToast } from "@/components/ui/Toast";
 import { ReportCard } from "@/components/reports/ReportCard";
 import type { PeriodSelection } from "@/components/reports/PeriodSelector";
 import { activeEmployeeOptions } from "@/lib/employees";
-import { downloadResponse } from "@/lib/file-download";
-import { useRealtimeCollection } from "@/hooks/use-firestore-query";
+import { buildStorageReport, buildWipReport } from "@/lib/storage-report";
 import { inventoryPositions, type InventoryTransaction } from "@/lib/inventory-accounting";
 import { useAuth } from "@/lib/auth-context";
 import { WIP_KEYS, WIP_LABELS, WIP_VERSION, calculateWip } from "@/lib/wip";
@@ -120,15 +119,15 @@ export default function StoragePage() {
   });
   const [pendingSaleId, setPendingSaleId] = useState<string | null>(null);
 
-  const { data: stockIns = [] } = useCollectionQuery<StockIn>(
+  const { data: stockIns = [], isSuccess: incomingReady } = useCollectionQuery<StockIn>(
     "stockIns", [orderBy("date", "desc")], { staleTime: 30 * 1000 }
   );
 
-  const { data: stockOuts = [] } = useCollectionQuery<StockOut>(
+  const { data: stockOuts = [], isSuccess: outgoingReady } = useCollectionQuery<StockOut>(
     "stockOuts", [orderBy("date", "desc")], { staleTime: 30 * 1000 }
   );
 
-  const { data: batches = [] } = useCollectionQuery<Batch>(
+  const { data: batches = [], isSuccess: batchesReady } = useCollectionQuery<Batch>(
     "batches", [orderBy("startDate", "desc")], { staleTime: 2 * 60 * 1000 }
   );
 
@@ -136,9 +135,8 @@ export default function StoragePage() {
     "employees", [orderBy("name")], { staleTime: 10 * 60 * 1000 }
   );
 
-  const { data: productionEntries = [] } = useCollectionQuery<ProductionEntry>(
-    "productionEntries", [], { staleTime: 0 }
-  );
+  const { data: productionEntries, loading: loadingProduction, error: productionError } =
+    useRealtimeCollection<ProductionEntry>("productionEntries");
 
   // --- URL param auto-population (Move to Stock flow) ---
   // Refs are placed here so all state/query hooks above are already initialized.
@@ -310,9 +308,10 @@ export default function StoragePage() {
   }, [dashboardBatch, batchTotalPacks]);
 
   const wipCounts = useMemo(() => {
+    if (activeTab !== "wip") return null;
     const wipBounds = getStoragePeriodBounds(wipPeriod, wipCustomStart, wipCustomEnd);
     return calculateWip(productionEntries, wipBatchId || undefined, wipBounds.end);
-  }, [productionEntries, wipBatchId, wipPeriod, wipCustomStart, wipCustomEnd]);
+  }, [activeTab, productionEntries, wipBatchId, wipPeriod, wipCustomStart, wipCustomEnd]);
 
   const wipEntries = useMemo(() => {
     const wipBounds = getStoragePeriodBounds(wipPeriod, wipCustomStart, wipCustomEnd);
@@ -508,17 +507,19 @@ export default function StoragePage() {
     }
   };
 
-  const handleGenerateReport = useCallback(async (selection: PeriodSelection) => {
-    const params = new URLSearchParams({
-      screen: "storage",
-      periodType: selection.type,
-      startDate: selection.startDate,
-      endDate: selection.endDate,
-      periodLabel: selection.periodLabel,
-    });
-    const res = await fetch(`/api/reports?${params}`);
-    await downloadResponse(res, `Storage-Report_${selection.startDate}_to_${selection.endDate}.pdf`, "Storage report");
-  }, []);
+  async function handleGenerateReport({ startDate, endDate }: PeriodSelection) {
+    if (!incomingReady || !outgoingReady || !batchesReady) {
+      throw new Error("Storage data is unavailable. Wait for the dashboard to load or refresh and try again.");
+    }
+    if (loadingProduction) throw new Error("Production entries are still loading. Please try again shortly.");
+    const report = buildStorageReport(startDate, endDate, stockIns, stockOuts, dashboardBatch);
+    const wip = productionError ? null : buildWipReport(productionEntries, startDate, endDate);
+    const [{ pdf }, { StoragePDF }] = await Promise.all([
+      import("@react-pdf/renderer"), import("@/components/reports/StoragePDF"),
+    ]);
+    const blob = await pdf(<StoragePDF title="Storage Report" {...report} wip={wip} />).toBlob();
+    return { blob, filename: `Storage-Report_${startDate}_to_${endDate}.pdf` };
+  }
 
   return (
     <RouteGuard>
@@ -695,7 +696,7 @@ export default function StoragePage() {
         </div>
       </>)}
 
-      {activeTab === "wip" && (
+      {activeTab === "wip" && wipCounts && (
         <div className="space-y-4">
           <div className="flex items-center justify-between">
             <div>
@@ -730,10 +731,13 @@ export default function StoragePage() {
           <div className="rounded-lg border bg-white p-4">
             <label className="block text-sm font-medium text-gray-700">Production batch</label>
             <select value={wipBatchId} onChange={(e) => setWipBatchId(e.target.value)} className="mt-1 w-full max-w-md rounded-md border border-gray-300 px-3 py-2 text-sm">
-              <option value="">All WIP-enabled batches</option>
+              <option value="">All finished-pack batches</option>
               {batches.map(batch => <option key={batch.id} value={batch.id}>{batch.batchNumber}</option>)}
             </select>
+            <p className="mt-2 text-xs text-gray-600">Pieces and pouches are pooled across all batches. Selecting a batch changes only the finished-pack output.</p>
           </div>
+          {loadingProduction && <p role="status" className="text-sm text-gray-600">Loading production entries…</p>}
+          {productionError && <p role="alert" className="text-sm text-red-700">Production entries could not be loaded: {productionError}</p>}
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {WIP_KEYS.map((key) => {
               const isPack = key === "finishedPacks";
@@ -744,7 +748,7 @@ export default function StoragePage() {
               return (
                 <ChartCard key={key} title={WIP_LABELS[key]} subtitle={isPack ? "STG-10 output" : "Current WIP"} variant="gradient" accentColor={color}>
                   <div className="flex flex-col items-center justify-center h-full">
-                    <span className="text-2xl font-bold" style={{ color }}>{Math.max(0, wipCounts[key]).toLocaleString()}</span>
+                    <span className="text-2xl font-bold" style={{ color: wipCounts[key] < 0 ? "#b91c1c" : color }}>{wipCounts[key].toLocaleString()}</span>
                     <span className="text-xs text-gray-400 mt-1">{unit}</span>
                   </div>
                 </ChartCard>
@@ -1164,7 +1168,7 @@ export default function StoragePage() {
         </div>
       </>)}
 
-      <ReportCard title="Storage Report" subtitle="Download a PDF summary of stock and inventory data" onGenerate={handleGenerateReport} />
+      <ReportCard title="Storage Report" subtitle="Stock movements, closing balances and work in progress across all batches" eastAfricaDates onGenerate={handleGenerateReport} />
     </div>
     </RouteGuard>
   );

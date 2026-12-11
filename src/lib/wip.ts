@@ -91,9 +91,14 @@ export function applyWipEntry(current: WipBalance, entry: WipEntry, direction: 1
 export function calculateWip(entries: ProductionEntry[], batchRef?: string, asAtDate?: string): WipQuantities {
   const totals = emptyWipQuantities();
   for (const entry of entries) {
-    if (entry.wipVersion !== WIP_VERSION || (batchRef && entry.stageId === "STG-10" && entry.batchRef !== batchRef) || (asAtDate && entry.date > asAtDate)) continue;
+    if (entry.wipVersion !== WIP_VERSION || (asAtDate && entry.date > asAtDate)) continue;
     const delta = wipDelta(entry);
-    for (const key of WIP_KEYS) totals[key] += delta[key];
+    // Upstream pieces and pouches belong to a shared pool. Packaging from every
+    // batch consumes that pool, even when only one batch's output is selected.
+    for (const key of WIP_KEYS) {
+      if (key === "finishedPacks" && batchRef && entry.batchRef !== batchRef) continue;
+      totals[key] += delta[key];
+    }
   }
   return totals;
 }

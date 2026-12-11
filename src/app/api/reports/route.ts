@@ -3,6 +3,7 @@ import { getAdminDb } from "@/lib/firebase-admin";
 import { renderToStream } from "@react-pdf/renderer";
 import React from "react";
 import { ProductionPDF } from "@/components/reports/ProductionPDF";
+import { buildStorageReport } from "@/lib/storage-report";
 import { StoragePDF } from "@/components/reports/StoragePDF";
 import { SalesPDF } from "@/components/reports/SalesPDF";
 import { ExpensesPDF } from "@/components/reports/ExpensesPDF";
@@ -62,7 +63,7 @@ export async function GET(request: NextRequest) {
     }
 
     const title = `${capitalize(screen)} Report`;
-    const employees = await fetchEmployees(db);
+    const employees: EmployeeMap = screen === "storage" ? {} : await fetchEmployees(db);
 
     let pdfElement: React.ReactElement;
 
@@ -113,69 +114,21 @@ export async function GET(request: NextRequest) {
       }
 
       case "storage": {
-        const [stockInsSnap, stockOutsSnap, batchesSnap, prodSnap] = await Promise.all([
-          db.collection("stockIns").orderBy("date", "desc").limit(2000).get(),
-          db.collection("stockOuts").orderBy("date", "desc").limit(2000).get(),
-          db.collection("batches").orderBy("startDate", "desc").limit(100).get(),
-          db.collection("productionEntries").orderBy("date", "desc").limit(2000).get(),
+        if (startDate > endDate) return new NextResponse("Invalid report period.", { status: 400 });
+        const [incoming, outgoing, active] = await Promise.all([
+          db.collection("stockIns").where("date", "<=", endDate).get(),
+          db.collection("stockOuts").where("date", "<=", endDate).get(),
+          db.collection("batches").where("status", "==", "ACTIVE").get(),
         ]);
-
-        const stockIns = stockInsSnap.docs.map((d) => ({ id: d.id, ...d.data() } as StockIn));
-        const stockOuts = stockOutsSnap.docs.map((d) => ({ id: d.id, ...d.data() } as StockOut));
-        const batches = batchesSnap.docs.map((d) => ({ id: d.id, ...d.data() } as Batch));
-        const allEntries = prodSnap.docs.map((d) => ({ id: d.id, ...d.data() } as ProductionEntry));
-
-        const PACK_SIZES: Record<string, number> = { HALF_DOZEN: 6, DOZEN: 12, CARTON: 120, ONE_PACK: 3 };
-        const stock: Record<string, number> = { HALF_DOZEN: 0, DOZEN: 0, CARTON: 0, ONE_PACK: 0 };
-        stockIns.forEach((si) => { stock[si.packSize] += si.quantity; });
-        stockOuts.forEach((so) => { stock[so.packSize] -= so.quantity; });
-
-        const stockBySize = Object.entries(stock).map(([packSize, quantity]) => ({
-          packSize: packSize === "HALF_DOZEN" ? "Half Dozen" : packSize === "DOZEN" ? "Dozen" : "Carton",
-          quantity: Math.max(0, quantity),
-          pads: Math.max(0, quantity) * (PACK_SIZES[packSize] || 0),
-        }));
-
-        const totalPads = stockBySize.reduce((s, item) => s + item.pads, 0);
-
-        const periodStockIns = stockIns.filter((si) => si.date >= startDate && si.date <= endDate);
-        const periodStockOuts = stockOuts.filter((so) => so.date >= startDate && so.date <= endDate);
-        const stockInTotal = periodStockIns.reduce((s, si) => s + si.quantity * (PACK_SIZES[si.packSize] || 0), 0);
-        const stockOutTotal = periodStockOuts.reduce((s, so) => s + so.quantity * (PACK_SIZES[so.packSize] || 0), 0);
-
-        const activeBatch = batches.find((b) => b.status === "ACTIVE");
-        const batchPct = activeBatch
-          ? Math.min(100, Math.round(((stockIns.filter((si) => si.batchRef === activeBatch.id).reduce((sum, si) => sum + si.quantity * (PACK_SIZES[si.packSize] || 0), 0) / 3) / activeBatch.maxPacks) * 100))
-          : 0;
-
-        const sevenDaysAgo = new Date();
-        sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
-        const sevenDaysAgoStr = sevenDaysAgo.toISOString().split("T")[0];
-        const recentSalesPads = allEntries.filter((e) => e.date >= sevenDaysAgoStr && e.stageId === "STG-10").reduce((s, e) => s + e.actualPieces * 3, 0);
-        const avgDailySales = recentSalesPads / 7;
-        const daysOfStock = avgDailySales > 0 ? Math.round(totalPads / avgDailySales) : 999;
-
-        const activities: { date: string; type: "in" | "out"; label: string; value: number }[] = [];
-        periodStockIns.slice(0, 10).forEach((si) => {
-          activities.push({ date: si.date, type: "in", label: "Stock In", value: si.quantity * (PACK_SIZES[si.packSize] || 0) });
-        });
-        periodStockOuts.slice(0, 10).forEach((so) => {
-          activities.push({ date: so.date, type: "out", label: "Stock Out", value: so.quantity * (PACK_SIZES[so.packSize] || 0) });
-        });
-        activities.sort((a, b) => b.date.localeCompare(a.date)).slice(0, 10);
-
-        pdfElement = React.createElement(StoragePDF, {
-          title,
-          period: periodLabel,
-          stockBySize,
-          totalPads,
-          stockInTotal,
-          stockOutTotal,
-          activeBatch: activeBatch?.batchNumber || "None",
-          batchCompletionPct: batchPct,
-          daysOfStock: daysOfStock === 999 ? "\u221E" : daysOfStock,
-          recentActivity: activities,
-        });
+        const batch = active.docs.map(d => d.data() as Batch)
+          .filter(item => item.packsProduced < item.maxPacks)
+          .sort((a, b) => a.startDate.localeCompare(b.startDate) || a.batchNumber.localeCompare(b.batchNumber))[0];
+        const report = buildStorageReport(startDate, endDate,
+          incoming.docs.map(d => d.data() as StockIn),
+          outgoing.docs.map(d => d.data() as StockOut),
+          batch ?? null,
+        );
+        pdfElement = React.createElement(StoragePDF, { title, ...report });
         break;
       }
 

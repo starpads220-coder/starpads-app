@@ -1,6 +1,8 @@
 "use client";
 
 import { useCallback } from "react";
+import { format, subMonths } from "date-fns";
+import { todayInEat } from "@/lib/account-period";
 
 export type PeriodType = "daily" | "weekly" | "monthly" | "6months" | "annually" | "custom";
 
@@ -12,6 +14,7 @@ export interface PeriodSelection {
 }
 
 interface PeriodSelectorProps {
+  eastAfricaDates?: boolean;
   value: PeriodSelection;
   onChange: (selection: PeriodSelection) => void;
 }
@@ -30,11 +33,17 @@ function computeToday(): string {
 }
 
 function formatDate(dateStr: string): string {
+  if (!dateStr) return "Select date";
   const d = new Date(dateStr + "T00:00:00");
   return d.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
 }
 
-function getWeekRange(dateStr: string): { start: string; end: string } {
+// Date inputs represent calendar days. UTC conversion of local midnight loses a day in Uganda.
+function dateKey(date: Date, calendarDays: boolean) {
+  return calendarDays ? format(date, "yyyy-MM-dd") : date.toISOString().split("T")[0];
+}
+
+function getWeekRange(dateStr: string, calendarDays: boolean): { start: string; end: string } {
   const d = new Date(dateStr + "T00:00:00");
   const day = d.getDay();
   const start = new Date(d);
@@ -42,28 +51,29 @@ function getWeekRange(dateStr: string): { start: string; end: string } {
   const end = new Date(start);
   end.setDate(start.getDate() + 6);
   return {
-    start: start.toISOString().split("T")[0],
-    end: end.toISOString().split("T")[0],
+    start: dateKey(start, calendarDays),
+    end: dateKey(end, calendarDays),
   };
 }
 
-function getMonthRange(monthStr: string): { start: string; end: string } {
+function getMonthRange(monthStr: string, calendarDays: boolean): { start: string; end: string } {
   const [year, month] = monthStr.split("-").map(Number);
   const start = new Date(year, month - 1, 1);
   const end = new Date(year, month, 0);
   return {
-    start: start.toISOString().split("T")[0],
-    end: end.toISOString().split("T")[0],
+    start: dateKey(start, calendarDays),
+    end: dateKey(end, calendarDays),
   };
 }
 
-function getSixMonthRange(endDate: string): { start: string; end: string } {
+function getSixMonthRange(endDate: string, calendarDays: boolean): { start: string; end: string } {
   const end = new Date(endDate + "T00:00:00");
+  if (calendarDays) return { start: dateKey(subMonths(end, 6), true), end: endDate };
   const start = new Date(end);
   start.setMonth(end.getMonth() - 6);
   return {
-    start: start.toISOString().split("T")[0],
-    end: end.toISOString().split("T")[0],
+    start: dateKey(start, calendarDays),
+    end: dateKey(end, calendarDays),
   };
 }
 
@@ -74,43 +84,42 @@ function getYearRange(year: number): { start: string; end: string } {
   };
 }
 
-export function getDefaultSelection(): PeriodSelection {
-  const today = computeToday();
+export function getDefaultSelection(today = computeToday()): PeriodSelection {
   return { type: "daily", startDate: today, endDate: today, periodLabel: today };
 }
 
-function computeSelection(type: PeriodType, current: PeriodSelection, dateVal?: string, monthVal?: string, yearVal?: number, startVal?: string, endVal?: string): PeriodSelection {
+function computeSelection(type: PeriodType, current: PeriodSelection, eastAfricaDates = false, dateVal?: string, monthVal?: string, yearVal?: number, startVal?: string, endVal?: string): PeriodSelection {
+  const today = eastAfricaDates ? todayInEat() : computeToday();
   switch (type) {
     case "daily": {
-      const d = dateVal || computeToday();
+      const d = dateVal || today;
       return { type, startDate: d, endDate: d, periodLabel: formatDate(d) };
     }
     case "weekly": {
-      const d = dateVal || computeToday();
-      const range = getWeekRange(d);
+      const d = dateVal || today;
+      const range = getWeekRange(d, eastAfricaDates);
       return { type, startDate: range.start, endDate: range.end, periodLabel: `Week of ${formatDate(range.start)}` };
     }
     case "monthly": {
-      const m = monthVal || new Date().toISOString().slice(0, 7);
-      const range = getMonthRange(m);
+      const m = monthVal || today.slice(0, 7);
+      const range = getMonthRange(m, eastAfricaDates);
       const [y, mo] = m.split("-");
       const months = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
       return { type, startDate: range.start, endDate: range.end, periodLabel: `${months[parseInt(mo)-1]} ${y}` };
     }
     case "6months": {
-      const s = startVal || computeToday();
-      const e = endVal || computeToday();
-      const range = getSixMonthRange(e);
+      const e = endVal || today;
+      const range = getSixMonthRange(e, eastAfricaDates);
       return { type, startDate: range.start, endDate: e, periodLabel: `${formatDate(range.start)} to ${formatDate(e)}` };
     }
     case "annually": {
-      const y = yearVal || new Date().getFullYear();
+      const y = yearVal || (eastAfricaDates ? Number(today.slice(0, 4)) : new Date().getFullYear());
       const range = getYearRange(y);
       return { type, startDate: range.start, endDate: range.end, periodLabel: String(y) };
     }
     case "custom": {
-      const s = startVal || computeToday();
-      const e = endVal || computeToday();
+      const s = eastAfricaDates ? startVal ?? today : startVal || today;
+      const e = eastAfricaDates ? endVal ?? today : endVal || today;
       return { type, startDate: s, endDate: e, periodLabel: `${formatDate(s)} to ${formatDate(e)}` };
     }
     default:
@@ -118,34 +127,33 @@ function computeSelection(type: PeriodType, current: PeriodSelection, dateVal?: 
   }
 }
 
-export function PeriodSelector({ value, onChange }: PeriodSelectorProps) {
-  const today = computeToday();
+export function PeriodSelector({ value, onChange, eastAfricaDates }: PeriodSelectorProps) {
   const currentYear = new Date().getFullYear();
   const years = Array.from({ length: 10 }, (_, i) => currentYear - 5 + i);
 
   const handleTypeChange = useCallback((type: PeriodType) => {
-    onChange(computeSelection(type, value));
-  }, [value, onChange]);
+    onChange(computeSelection(type, value, eastAfricaDates));
+  }, [value, onChange, eastAfricaDates]);
 
   const handleDateChange = useCallback((dateVal: string) => {
-    onChange(computeSelection(value.type, value, dateVal));
-  }, [value, onChange]);
+    onChange(computeSelection(value.type, value, eastAfricaDates, dateVal));
+  }, [value, onChange, eastAfricaDates]);
 
   const handleMonthChange = useCallback((monthVal: string) => {
-    onChange(computeSelection(value.type, value, undefined, monthVal));
-  }, [value, onChange]);
+    onChange(computeSelection(value.type, value, eastAfricaDates, undefined, monthVal));
+  }, [value, onChange, eastAfricaDates]);
 
   const handleYearChange = useCallback((yearVal: number) => {
-    onChange(computeSelection(value.type, value, undefined, undefined, yearVal));
-  }, [value, onChange]);
+    onChange(computeSelection(value.type, value, eastAfricaDates, undefined, undefined, yearVal));
+  }, [value, onChange, eastAfricaDates]);
 
   const handleStartChange = useCallback((startVal: string) => {
-    onChange(computeSelection(value.type, value, undefined, undefined, undefined, startVal, value.endDate));
-  }, [value, onChange]);
+    onChange(computeSelection(value.type, value, eastAfricaDates, undefined, undefined, undefined, startVal, value.endDate));
+  }, [value, onChange, eastAfricaDates]);
 
   const handleEndChange = useCallback((endVal: string) => {
-    onChange(computeSelection(value.type, value, undefined, undefined, undefined, value.startDate, endVal));
-  }, [value, onChange]);
+    onChange(computeSelection(value.type, value, eastAfricaDates, undefined, undefined, undefined, value.startDate, endVal));
+  }, [value, onChange, eastAfricaDates]);
 
   return (
     <div className="space-y-3">
