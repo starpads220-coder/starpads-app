@@ -136,7 +136,7 @@ export default function StoragePage() {
   );
 
   const { data: productionEntries, loading: loadingProduction, error: productionError } =
-    useRealtimeCollection<ProductionEntry>("productionEntries");
+    useRealtimeCollection<ProductionEntry>("productionEntries", [], false, activeTab === "wip");
 
   // --- URL param auto-population (Move to Stock flow) ---
   // Refs are placed here so all state/query hooks above are already initialized.
@@ -511,9 +511,15 @@ export default function StoragePage() {
     if (!incomingReady || !outgoingReady || !batchesReady) {
       throw new Error("Storage data is unavailable. Wait for the dashboard to load or refresh and try again.");
     }
-    if (loadingProduction) throw new Error("Production entries are still loading. Please try again shortly.");
     const report = buildStorageReport(startDate, endDate, stockIns, stockOuts, dashboardBatch);
-    const wip = productionError ? null : buildWipReport(productionEntries, startDate, endDate);
+    // The dashboard does not maintain a full production listener. Fetch the
+    // complete ledger only when a report needs its WIP breakdown.
+    const reportEntries = activeTab === "wip" && !loadingProduction && !productionError
+      ? productionEntries
+      : (await getDocs(collection(db, "productionEntries"))).docs.map(snapshot => ({
+          id: snapshot.id, ...snapshot.data(),
+        } as ProductionEntry));
+    const wip = buildWipReport(reportEntries, startDate, endDate);
     const [{ pdf }, { StoragePDF }] = await Promise.all([
       import("@react-pdf/renderer"), import("@/components/reports/StoragePDF"),
     ]);

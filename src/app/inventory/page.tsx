@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useState, type FormEvent } from "react";
-import { addDoc, collection, doc, Timestamp, writeBatch } from "firebase/firestore";
+import { addDoc, collection, doc, Timestamp, where, writeBatch } from "firebase/firestore";
 import { RouteGuard } from "@/components/auth/RouteGuard";
 import { useAuth } from "@/lib/auth-context";
 import { db } from "@/lib/firebase";
@@ -37,7 +37,7 @@ export default function ManufacturingInventoryPage() {
   const { userRole } = useAuth();
   const inventory = useRealtimeCollection<InventoryTransaction>("inventoryTransactions");
   const batchesQuery = useRealtimeCollection<Batch>("batches");
-  const productionEntries = useRealtimeCollection<ProductionEntry>("productionEntries");
+  const productionEntries = useRealtimeCollection<ProductionEntry>("productionEntries", [where("stageId", "==", "STG-10")]);
   const [tab, setTab] = useState<Tab>("overview");
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState(blank);

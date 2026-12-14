@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useMemo, useCallback } from "react";
-import { orderBy, limit } from "firebase/firestore";
+import { orderBy, limit, where } from "firebase/firestore";
 import {
   BarChart,
   Bar,
@@ -266,8 +266,16 @@ export default function AnalyticsPage() {
     return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-01`;
   }, []);
 
+  // The selected period and the independent 30-day/month-to-date charts are
+  // the only production dates this page displays. Keep both in the query.
+  const analyticsStart = getCurrentStockBounds(timeWindow, customStart, customEnd).start;
+  const thirtyDaysAgo = new Date();
+  thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 29);
+  const productionStart = [analyticsStart, monthStartStr, thirtyDaysAgo.toISOString().split("T")[0]]
+    .sort()[0];
+
   const { data: entries = [] } = useCollectionQuery<ProductionEntry>(
-    "productionEntries", [orderBy("date", "desc"), limit(2000)], { staleTime: 30 * 1000 },
+    "productionEntries", [where("date", ">=", productionStart), orderBy("date", "desc")], { staleTime: 30 * 1000 },
   );
 
   const { data: sales = [] } = useCollectionQuery<SaleTransaction>(
