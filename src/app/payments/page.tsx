@@ -16,6 +16,7 @@ import {
   getDocFromServer,
 } from "firebase/firestore";
 import { db } from "@/lib/firebase";
+import { BankSelector } from "@/components/BankSelector";
 import { WIP_VERSION, GLOBAL_WIP_BALANCE_ID, applyWipEntry, emptyWipBalance, type WipBalance } from "@/lib/wip";
 import { useAuth } from "@/lib/auth-context";
 import {
@@ -196,6 +197,7 @@ export default function PaymentsPage() {
   const [payeSettingsLoading, setPayeSettingsLoading] = useState(false);
   const [payeSettingsError, setPayeSettingsError] = useState<string | null>(null);
   const [paymentSourceCode, setPaymentSourceCode] = useState<"" | "1000" | "1030">("");
+  const [paymentBankAccountId, setPaymentBankAccountId] = useState("baroda");
   const confirmedPayments = useRealtimeCollection<Payment>("payments");
   const openPayDue = (employeeId: string) => {
     setPopupPayeSettings(null);
@@ -204,6 +206,7 @@ export default function PaymentsPage() {
     setPayeSettingsLoading(true);
     setPayeDetailsOpen(false);
     setPaymentSourceCode("");
+    setPaymentBankAccountId("baroda");
     setPayEmployeeId(employeeId);
   };
 
@@ -622,6 +625,7 @@ export default function PaymentsPage() {
         payeBandsApplied: currentBands,
         payeApplicable: currentApplicable,
         paymentSourceCode,
+        ...(paymentSourceCode === "1000" ? { bankAccountId: paymentBankAccountId } : {}),
         payrollVersion: 2,
         payrollAccountingVersion: 3,
         netPayAmount,
@@ -684,6 +688,7 @@ export default function PaymentsPage() {
 
       setPayEmployeeId(null);
       setPaymentSourceCode("");
+      setPaymentBankAccountId("baroda");
     } catch (err: unknown) {
       console.error("Payment error:", err);
       const msg = err instanceof Error ? err.message : "";
@@ -1429,6 +1434,7 @@ export default function PaymentsPage() {
                   <option value="">Select Cash or Bank...</option><option value="1030">Cash</option><option value="1000">Bank</option>
                 </select>
               </label>
+              {paymentSourceCode === "1000" && <div className="mb-4"><BankSelector value={paymentBankAccountId} onChange={setPaymentBankAccountId} label="Pay from bank" /></div>}
               {timeWindow !== "month" && <p className="mb-4 rounded-md bg-amber-50 p-3 text-xs text-amber-800">PAYE still follows the existing calendar-month cumulative calculation; this {timeWindow} view only controls which unpaid production entries are selected. No proration is applied.</p>}
               {payeSettingsError && <p role="alert" className="mb-4 text-sm text-red-700">PAYE settings could not be loaded: {payeSettingsError}</p>}
 

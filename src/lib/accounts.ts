@@ -77,7 +77,7 @@ export function validateAccounting(value: AccountingSelection, kind: "sale" | "e
   if (!allowed.includes(value.accountGroup) || !value.accountName.trim() || (!known && !value.accountCode.startsWith("custom:")) || (known && known.group !== value.accountGroup) || (!nonCashDepreciation && !allowedSettlementCodes.includes(value.settlementCode)) || (needsDetail && !value.accountDetail?.trim())) throw new Error(needsDetail ? "Enter the specific direct material or direct labour details." : nonCashDepreciation ? "Select the Depreciation account." : "Select an account / subcategory and payment option.");
   return { ...value, accountName: value.accountCode === "4082" ? "Trainings" : value.accountName.trim(), accountDetail: value.accountDetail?.trim() ?? "" };
 }
-export interface LedgerSource { id: string; date: string; accounting?: AccountingSelection; totalAmount?: number; amountUgx?: number; paymentMethod?: string; description?: string; customerName?: string; supplierName?: string; invoiceNumber?: string; receiptRef?: string; dueDate?: string; initialSettlementCode?: string; category?: string; subcategory?: string; status?: string; paymentStatus?: string; amountReceived?: number; receivedAmount?: number; amountPaid?: number; paidAmount?: number; payrollExpenseVersion?: number; employeeId?: string; employeeName?: string; grossAmount?: number; payeeTax?: number; nssfEmployeeDeduction?: number; nssfBusinessContribution?: number; netPayAmount?: number; totalBusinessCost?: number }
+export interface LedgerSource { id: string; date: string; accounting?: AccountingSelection; totalAmount?: number; amountUgx?: number; paymentMethod?: string; description?: string; customerName?: string; supplierName?: string; invoiceNumber?: string; receiptRef?: string; dueDate?: string; initialSettlementCode?: string; bankAccountId?: string; category?: string; subcategory?: string; status?: string; paymentStatus?: string; amountReceived?: number; receivedAmount?: number; amountPaid?: number; paidAmount?: number; payrollExpenseVersion?: number; employeeId?: string; employeeName?: string; grossAmount?: number; payeeTax?: number; nssfEmployeeDeduction?: number; nssfBusinessContribution?: number; netPayAmount?: number; totalBusinessCost?: number }
 export interface Journal {
   id: string;
   date: string;
@@ -92,6 +92,9 @@ export interface Journal {
   paymentMethod?: "Cash" | "Cheque";
   referenceNumber?: string;
   bankName?: string;
+  bankAccountId?: string;
+  fromBankAccountId?: string;
+  toBankAccountId?: string;
   offsetAccountCode?: string;
   offsetAccountName?: string;
   simplifiedCategory?: "Assets" | "Liabilities" | "Equity";
@@ -109,6 +112,7 @@ export interface ProductionCostEntry {
   unitCost?: number;
   quantity?: number;
   settlementCode: "1000" | "1030";
+  bankAccountId?: string;
   item?: ProductionCostItem;
   /** Legacy field names retained so previously saved entries remain reportable. */
   productionCostItem?: string;
@@ -119,9 +123,9 @@ export interface ProductionCostEntry {
 }
 export interface TaxEntry { id: string; date: string; description: string; amount: number }
 export interface PayrollProductionEntry { id: string; date: string; earningsUgx: number; paymentStatus?: string; paymentId?: string }
-export interface PayrollPaymentEntry extends PayrollAccountingTreatment { id: string; paidDate: string; status?: string; payrollVersion?: number; payrollAccountingVersion?: number; grossAmount?: number; netPayAmount?: number; payeeTax?: number; nssfEmployeeDeduction?: number; nssfBusinessContribution?: number; paymentSourceCode?: string }
-export interface PayeRemittanceEntry { id: string; paymentDate: string; amount: number; paymentSourceCode: string }
-export interface NssfRemittanceEntry { id: string; paymentDate: string; amount: number; paymentSourceCode: string }
+export interface PayrollPaymentEntry extends PayrollAccountingTreatment { id: string; paidDate: string; status?: string; payrollVersion?: number; payrollAccountingVersion?: number; grossAmount?: number; netPayAmount?: number; payeeTax?: number; nssfEmployeeDeduction?: number; nssfBusinessContribution?: number; paymentSourceCode?: string; bankAccountId?: string }
+export interface PayeRemittanceEntry { id: string; paymentDate: string; amount: number; paymentSourceCode: string; bankAccountId?: string }
+export interface NssfRemittanceEntry { id: string; paymentDate: string; amount: number; paymentSourceCode: string; bankAccountId?: string }
 export function isRawMaterialCarriageExpense(entry: LedgerSource): boolean {
   const accounting = resolveAccounting(entry, "expense");
   const isTransport = (accounting?.accountCode ?? entry.accounting?.accountCode) === "6030" || (!entry.accounting && entry.category === "TRANSPORT");
@@ -145,11 +149,20 @@ export function resolveAccounting(entry: LedgerSource, kind: "sale" | "expense")
 export function buildAccounts(sales: LedgerSource[], expenses: LedgerSource[], journals: Journal[], start: string, end: string, productionCosts: ProductionCostEntry[] = [], taxEntries: TaxEntry[] = [], payrollEntries: PayrollProductionEntry[] = [], payrollPayments: PayrollPaymentEntry[] = [], payeRemittances: PayeRemittanceEntry[] = [], nssfRemittances: NssfRemittanceEntry[] = []) {
   const catalog = new Map(ACCOUNTS.map(a => [a.code, a]));
   const balances: Record<string, number> = {}, movement: Record<string, number> = {};
+  const bankBalances: Record<string, number> = {};
   let unclassified = 0;
-  const post = (date: string, debit: string, credit: string, amount: number) => {
+  const post = (date: string, debit: string, credit: string, amount: number, bankAccountId?: string, fromBankAccountId?: string, toBankAccountId?: string) => {
     if (date > end || !Number.isFinite(amount)) return;
     balances[debit] = (balances[debit] || 0) + amount;
     balances[credit] = (balances[credit] || 0) - amount;
+    if (debit === "1000") {
+      const id = toBankAccountId || bankAccountId || "baroda";
+      bankBalances[id] = (bankBalances[id] || 0) + amount;
+    }
+    if (credit === "1000") {
+      const id = fromBankAccountId || bankAccountId || "baroda";
+      bankBalances[id] = (bankBalances[id] || 0) - amount;
+    }
     if (date >= start) {
       movement[debit] = (movement[debit] || 0) + amount;
       movement[credit] = (movement[credit] || 0) - amount;
@@ -167,7 +180,7 @@ export function buildAccounts(sales: LedgerSource[], expenses: LedgerSource[], j
         const net = Number(entry.netPayAmount) || 0;
         const paye = Number(entry.payeeTax) || 0;
         const employeeNssf = Number(entry.nssfEmployeeDeduction) || 0;
-        post(entry.date, "6010", a.settlementCode, net);
+        post(entry.date, "6010", a.settlementCode, net, entry.bankAccountId);
         if (paye > 0) post(entry.date, "6010", "2125", paye);
         if (employeeNssf + employerNssf > 0) post(entry.date, "6010", "2126", employeeNssf + employerNssf);
         if (Math.abs(gross + employerNssf - net - paye - employeeNssf - employerNssf) > 0.005) unclassified++;
@@ -181,18 +194,18 @@ export function buildAccounts(sales: LedgerSource[], expenses: LedgerSource[], j
       const isCredit = (kind === "sale" && a.settlementCode === RECEIVABLE_CODE) || (kind === "expense" && a.settlementCode === PAYABLE_CODE);
       if (isCredit) {
         const initial = Math.min(total, Math.max(0, Number(kind === "sale" ? entry.amountReceived : entry.amountPaid) || 0));
-        if (initial > 0 && SETTLEMENT_CODES.includes(entry.initialSettlementCode ?? "")) post(entry.date, kind === "sale" ? entry.initialSettlementCode! : detailCode, kind === "sale" ? detailCode : entry.initialSettlementCode!, initial);
+        if (initial > 0 && SETTLEMENT_CODES.includes(entry.initialSettlementCode ?? "")) post(entry.date, kind === "sale" ? entry.initialSettlementCode! : detailCode, kind === "sale" ? detailCode : entry.initialSettlementCode!, initial, entry.bankAccountId);
         const outstanding = total - initial;
         if (outstanding > 0) post(entry.date, kind === "sale" ? RECEIVABLE_CODE : detailCode, kind === "sale" ? detailCode : PAYABLE_CODE, outstanding);
         continue;
       }
       const expenseCredit = a.accountCode === "6200" ? "1830" : a.settlementCode;
-      post(entry.date, kind === "sale" ? a.settlementCode : detailCode, kind === "sale" ? detailCode : expenseCredit, kind === "sale" ? entry.totalAmount ?? 0 : entry.amountUgx ?? 0);
+      post(entry.date, kind === "sale" ? a.settlementCode : detailCode, kind === "sale" ? detailCode : expenseCredit, kind === "sale" ? entry.totalAmount ?? 0 : entry.amountUgx ?? 0, entry.bankAccountId);
     }
   }
   productionCosts.forEach(entry => {
     const line = PRODUCTION_COST_ENTRY_LINES.find(item => item.id === productionCostItem(entry));
-    if (line && (entry.settlementCode === "1000" || entry.settlementCode === "1030") && Number(entry.amount) > 0) post(entry.date, line.accountCode, entry.settlementCode, Number(entry.amount));
+    if (line && (entry.settlementCode === "1000" || entry.settlementCode === "1030") && Number(entry.amount) > 0) post(entry.date, line.accountCode, entry.settlementCode, Number(entry.amount), entry.bankAccountId);
   });
   taxEntries.forEach(entry => {
     if (Number(entry.amount) > 0) post(entry.date, "6195", "2250", Number(entry.amount));
@@ -211,7 +224,7 @@ export function buildAccounts(sales: LedgerSource[], expenses: LedgerSource[], j
     const paye = Number(payment.payeeTax) || 0;
     const nssf = Number(payment.nssfEmployeeDeduction) || 0;
     const employerNssf = Number(payment.nssfBusinessContribution) || 0;
-    if (net > 0) post(payment.paidDate, "2120", payment.paymentSourceCode!, net);
+    if (net > 0) post(payment.paidDate, "2120", payment.paymentSourceCode!, net, payment.bankAccountId);
     if (paye > 0) post(payment.paidDate, "2120", "2125", paye);
     if (nssf > 0) post(payment.paidDate, "2120", "2126", nssf);
     // Version 3 puts production employer NSSF in Direct Labour. Older confirmed
@@ -222,23 +235,23 @@ export function buildAccounts(sales: LedgerSource[], expenses: LedgerSource[], j
   payeRemittances.forEach(remittance => {
     if (!["1000", "1030"].includes(remittance.paymentSourceCode)) return;
     const amount = Number(remittance.amount);
-    if (amount > 0) post(remittance.paymentDate, "2125", remittance.paymentSourceCode, amount);
+    if (amount > 0) post(remittance.paymentDate, "2125", remittance.paymentSourceCode, amount, remittance.bankAccountId);
   });
   // NSSF remittances settle employee contributions already held in 2126.
   // They reduce cash and the liability, and never create a second expense.
   nssfRemittances.forEach(remittance => {
     if (!["1000", "1030"].includes(remittance.paymentSourceCode)) return;
     const amount = Number(remittance.amount);
-    if (amount > 0) post(remittance.paymentDate, "2126", remittance.paymentSourceCode, amount);
+    if (amount > 0) post(remittance.paymentDate, "2126", remittance.paymentSourceCode, amount, remittance.bankAccountId);
   });
   // Coerce historical values because early journal versions could persist the
   // amount as a numeric string. New entries are still validated and saved as numbers.
-  journals.forEach(j => post(j.date, j.debitCode, j.creditCode, Number(j.amount)));
+  journals.forEach(j => post(j.date, j.debitCode, j.creditCode, Number(j.amount), j.bankAccountId, j.fromBankAccountId, j.toBankAccountId));
   const rows = [...catalog.values()].map(a => {
     const creditNormal = ["Current Liabilities", "Non-Current Liabilities", "Equity", "Income", "Other Income"].includes(a.group);
     return { ...a, balance: (balances[a.code] || 0) * (creditNormal ? -1 : 1), movement: (movement[a.code] || 0) * (creditNormal ? -1 : 1) };
   });
   const sum = (groups: string[], field: "balance" | "movement") => rows.filter(a => groups.includes(a.group)).reduce((s, a) => s + a[field], 0);
   const profit = (field: "balance" | "movement") => sum(["Income", "Other Income"], field) - sum(["Cost of Sales", "Expenses"], field);
-  return { rows, unclassified, profit: profit("movement"), accumulatedProfit: profit("balance"), assets: sum(["Current Assets", "Non-Current Assets"], "balance"), liabilities: sum(["Current Liabilities", "Non-Current Liabilities"], "balance"), equity: sum(["Equity"], "balance") + profit("balance") };
+  return { rows, bankBalances, unclassified, profit: profit("movement"), accumulatedProfit: profit("balance"), assets: sum(["Current Assets", "Non-Current Assets"], "balance"), liabilities: sum(["Current Liabilities", "Non-Current Liabilities"], "balance"), equity: sum(["Equity"], "balance") + profit("balance") };
 }

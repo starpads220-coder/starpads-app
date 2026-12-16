@@ -14,11 +14,12 @@ import { useRealtimeCollection } from "@/hooks/use-firestore-query";
 import { showToast } from "@/components/ui/Toast";
 import type { Expense, Payment, PayeRemittance } from "@/types";
 import { affectsPayrollAccounts } from "@/lib/payroll-accounting";
+import { BankSelector } from "@/components/BankSelector";
 
 const today = () => new Date().toISOString().slice(0, 10);
 const currentMonth = () => new Date().toISOString().slice(0, 7);
 const money = (amount: number) => `UGX ${amount.toLocaleString("en-US", { maximumFractionDigits: 2 })}`;
-const emptyForm = () => ({ paymentDate: today(), returnPeriod: currentMonth(), amount: "", paymentSourceCode: "" as "" | "1000" | "1030", uraReference: "", notes: "" });
+const emptyForm = () => ({ paymentDate: today(), returnPeriod: currentMonth(), amount: "", paymentSourceCode: "" as "" | "1000" | "1030", bankAccountId: "baroda", uraReference: "", notes: "" });
 
 export function PayeRemittanceCard() {
   const { user, userRole } = useAuth();
@@ -60,7 +61,7 @@ export function PayeRemittanceCard() {
     [remittances.data],
   );
   const reset = () => { setForm(emptyForm()); setEditingId(null); setOpen(false); };
-  const beginEdit = (entry: PayeRemittance) => { setEditingId(entry.id); setForm({ paymentDate: entry.paymentDate, returnPeriod: entry.returnPeriod, amount: String(entry.amount), paymentSourceCode: entry.paymentSourceCode, uraReference: entry.uraReference, notes: entry.notes ?? "" }); setOpen(true); };
+  const beginEdit = (entry: PayeRemittance) => { setEditingId(entry.id); setForm({ paymentDate: entry.paymentDate, returnPeriod: entry.returnPeriod, amount: String(entry.amount), paymentSourceCode: entry.paymentSourceCode, bankAccountId: entry.bankAccountId ?? "baroda", uraReference: entry.uraReference, notes: entry.notes ?? "" }); setOpen(true); };
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -119,6 +120,7 @@ export function PayeRemittanceCard() {
           returnPeriod: form.returnPeriod,
           amount,
           paymentSourceCode: form.paymentSourceCode,
+          ...(form.paymentSourceCode === "1000" ? { bankAccountId: form.bankAccountId } : {}),
           uraReference: form.uraReference.trim(),
           notes: form.notes.trim(),
         };
@@ -193,6 +195,7 @@ export function PayeRemittanceCard() {
               <option value="1000">Bank</option>
             </select>
           </label>
+          {form.paymentSourceCode === "1000" && <BankSelector value={form.bankAccountId} onChange={bankAccountId => setForm(value => ({ ...value, bankAccountId }))} label="Pay from bank" />}
           <label className="text-sm font-medium text-gray-700">URA payment reference / PRN
             <input required type="text" value={form.uraReference} onChange={event => setForm(value => ({ ...value, uraReference: event.target.value }))} className="mt-1 w-full rounded-md border border-gray-300 px-3 py-2" />
           </label>

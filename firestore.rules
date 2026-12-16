@@ -27,6 +27,19 @@ service cloud.firestore {
       return hasRole('ADMIN');
     }
 
+    function validBankAccountId(data) {
+      return !data.keys().hasAny(['bankAccountId'])
+        || (data.bankAccountId is string
+          && (data.bankAccountId == 'baroda'
+            || (exists(/databases/$(database)/documents/bankAccounts/$(data.bankAccountId))
+              && get(/databases/$(database)/documents/bankAccounts/$(data.bankAccountId)).data.active == true)));
+    }
+
+    match /bankAccounts/{bankId} {
+      allow read: if hasAnyRole(['ADMIN', 'FINANCE', 'FINANCIAL_MANAGER', 'SALES_MANAGER', 'SALES_STAFF', 'STORE_MANAGER', 'PRODUCTION_SUPERVISOR']);
+      allow write: if false;
+    }
+
     // Profit First is currently derived client-side and stores no documents.
     // Reserve the namespace so future cached/materialized Profit data cannot leak.
     match /profitFirst/{document=**} {
@@ -202,6 +215,7 @@ service cloud.firestore {
     match /payments/{paymentId} {
       allow read: if isAuthenticated();
       allow create: if hasAnyRole(['ADMIN', 'FINANCE', 'FINANCIAL_MANAGER', 'STORE_MANAGER', 'PRODUCTION_SUPERVISOR'])
+        && validBankAccountId(request.resource.data)
         && request.resource.data.createdBy == request.auth.uid
         && request.resource.data.createdByRole == getUserRole();
       allow update, delete: if false;
@@ -225,7 +239,8 @@ service cloud.firestore {
     match /payeRemittances/{remittanceId} {
       allow read: if isAuthenticated();
       allow create: if hasAnyRole(['ADMIN', 'FINANCIAL_MANAGER'])
-        && request.resource.data.keys().hasOnly(['paymentDate', 'returnPeriod', 'amount', 'paymentSourceCode', 'uraReference', 'notes', 'createdBy', 'createdByRole', 'createdAt'])
+        && request.resource.data.keys().hasOnly(['paymentDate', 'returnPeriod', 'amount', 'paymentSourceCode', 'bankAccountId', 'uraReference', 'notes', 'createdBy', 'createdByRole', 'createdAt'])
+        && validBankAccountId(request.resource.data)
         && request.resource.data.paymentDate is string
         && request.resource.data.returnPeriod is string
         && request.resource.data.amount is number
@@ -236,7 +251,8 @@ service cloud.firestore {
         && request.resource.data.createdBy == request.auth.uid
         && request.resource.data.createdByRole == getUserRole();
       allow update: if hasAnyRole(['ADMIN', 'FINANCIAL_MANAGER'])
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['paymentDate', 'returnPeriod', 'amount', 'paymentSourceCode', 'uraReference', 'notes', 'updatedBy', 'updatedAt'])
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['paymentDate', 'returnPeriod', 'amount', 'paymentSourceCode', 'bankAccountId', 'uraReference', 'notes', 'updatedBy', 'updatedAt'])
+        && validBankAccountId(request.resource.data)
         && request.resource.data.amount is number
         && request.resource.data.amount > 0
         && request.resource.data.paymentSourceCode in ['1000', '1030']
@@ -261,7 +277,8 @@ service cloud.firestore {
     match /nssfRemittances/{remittanceId} {
       allow read: if isAuthenticated();
       allow create: if hasAnyRole(['ADMIN', 'FINANCIAL_MANAGER'])
-        && request.resource.data.keys().hasOnly(['paymentDate', 'returnPeriod', 'amount', 'paymentSourceCode', 'reference', 'notes', 'createdBy', 'createdByRole', 'createdAt'])
+        && request.resource.data.keys().hasOnly(['paymentDate', 'returnPeriod', 'amount', 'paymentSourceCode', 'bankAccountId', 'reference', 'notes', 'createdBy', 'createdByRole', 'createdAt'])
+        && validBankAccountId(request.resource.data)
         && request.resource.data.paymentDate is string
         && request.resource.data.returnPeriod is string
         && request.resource.data.amount is number
@@ -272,7 +289,8 @@ service cloud.firestore {
         && request.resource.data.createdBy == request.auth.uid
         && request.resource.data.createdByRole == getUserRole();
       allow update: if hasAnyRole(['ADMIN', 'FINANCIAL_MANAGER'])
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['paymentDate', 'returnPeriod', 'amount', 'paymentSourceCode', 'reference', 'notes', 'updatedBy', 'updatedAt'])
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['paymentDate', 'returnPeriod', 'amount', 'paymentSourceCode', 'bankAccountId', 'reference', 'notes', 'updatedBy', 'updatedAt'])
+        && validBankAccountId(request.resource.data)
         && request.resource.data.amount is number
         && request.resource.data.amount > 0
         && request.resource.data.paymentSourceCode in ['1000', '1030']
@@ -346,8 +364,9 @@ service cloud.firestore {
     // ============================================================
     match /saleTransactions/{transactionId} {
       allow read: if isAuthenticated();
-      allow create: if hasAnyRole(['ADMIN', 'SALES_STAFF', 'FINANCIAL_MANAGER', 'SALES_MANAGER']);
-      allow update: if isAdmin() || (
+      allow create: if hasAnyRole(['ADMIN', 'SALES_STAFF', 'FINANCIAL_MANAGER', 'SALES_MANAGER'])
+        && validBankAccountId(request.resource.data);
+      allow update: if (isAdmin() && validBankAccountId(request.resource.data)) || (
         hasAnyRole(['STORE_MANAGER', 'PRODUCTION_SUPERVISOR'])
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stockOutIds', 'stockStatus', 'inventoryCostEntryId'])
       );
@@ -427,10 +446,11 @@ service cloud.firestore {
           || request.resource.data.simplifiedCategory in ['Assets', 'Liabilities', 'Equity'])
         && (!request.resource.data.keys().hasAny(['simplifiedAction'])
           || request.resource.data.simplifiedAction in ['add', 'deduct'])
+        && validBankAccountId(request.resource.data)
         && validBankingJournal(request.resource.data, journalId)
         && (!request.resource.data.keys().hasAny(['settlementKind']) || validLinkedSettlement(request.resource.data));
       allow update: if hasAnyRole(['ADMIN', 'FINANCE', 'FINANCIAL_MANAGER'])
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['date', 'debitCode', 'creditCode', 'amount', 'description', 'simplifiedCategory', 'simplifiedItemCode', 'simplifiedOffsetCode', 'simplifiedAction', 'bankingStatus', 'receivedFrom', 'paymentMethod', 'referenceNumber', 'bankName'])
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['date', 'debitCode', 'creditCode', 'amount', 'description', 'simplifiedCategory', 'simplifiedItemCode', 'simplifiedOffsetCode', 'simplifiedAction', 'bankingStatus', 'receivedFrom', 'paymentMethod', 'referenceNumber', 'bankName', 'bankAccountId'])
         && request.resource.data.amount is number && request.resource.data.amount > 0
         && request.resource.data.debitCode is string && request.resource.data.creditCode is string
         && request.resource.data.debitCode != request.resource.data.creditCode
@@ -442,6 +462,7 @@ service cloud.firestore {
         && request.resource.data.get('bankingKind', '') == resource.data.get('bankingKind', '')
         && (resource.data.get('bankingKind', '') != 'transfer'
           || (request.resource.data.debitCode == resource.data.debitCode && request.resource.data.creditCode == resource.data.creditCode))
+        && validBankAccountId(request.resource.data)
         && validBankingJournal(request.resource.data, journalId);
       allow delete: if hasAnyRole(['ADMIN', 'FINANCE', 'FINANCIAL_MANAGER']);
     }
@@ -480,6 +501,7 @@ service cloud.firestore {
     match /inventoryTransactions/{transactionId} {
       allow read: if hasAnyRole(['ADMIN', 'FINANCE', 'FINANCIAL_MANAGER', 'SALES_MANAGER', 'SALES_STAFF', 'STORE_MANAGER', 'PRODUCTION_SUPERVISOR']);
       allow create: if hasAnyRole(['ADMIN', 'FINANCE', 'FINANCIAL_MANAGER', 'STORE_MANAGER', 'PRODUCTION_SUPERVISOR'])
+          && validBankAccountId(request.resource.data)
         && request.resource.data.createdBy == request.auth.uid
         && request.resource.data.type in ['raw_material_purchase', 'raw_material_opening', 'raw_material_loss', 'raw_to_wip', 'raw_from_wip', 'wip_conversion_cost', 'wip_opening', 'wip_to_finished', 'wip_wastage', 'finished_goods_opening', 'finished_goods_sale', 'finished_goods_loss', 'inventory_supplier_payment']
         && request.resource.data.date is string
@@ -492,6 +514,7 @@ service cloud.firestore {
         && (!request.resource.data.keys().hasAny(['material']) || (request.resource.data.material is string && request.resource.data.material.size() > 0 && request.resource.data.material.size() <= 80))
         && (!request.resource.data.keys().hasAny(['settlementCode']) || request.resource.data.settlementCode in ['1000', '1030', '2110', '3060']);
       allow update: if hasAnyRole(['ADMIN', 'FINANCE', 'FINANCIAL_MANAGER', 'STORE_MANAGER', 'PRODUCTION_SUPERVISOR'])
+          && validBankAccountId(request.resource.data)
         && request.resource.data.createdBy == resource.data.createdBy
         && request.resource.data.createdAt == resource.data.createdAt
         && request.resource.data.type in ['raw_material_purchase', 'raw_material_opening', 'raw_material_loss', 'raw_to_wip', 'raw_from_wip', 'wip_conversion_cost', 'wip_opening', 'wip_to_finished', 'wip_wastage', 'finished_goods_opening', 'finished_goods_sale', 'finished_goods_loss', 'inventory_supplier_payment']
@@ -508,8 +531,8 @@ service cloud.firestore {
     }
     match /expenses/{expenseId} {
       allow read: if isAuthenticated();
-      allow create: if hasAnyRole(['ADMIN', 'FINANCE', 'FINANCIAL_MANAGER']);
-      allow update: if hasAnyRole(['ADMIN', 'FINANCE', 'FINANCIAL_MANAGER', 'PRODUCTION_SUPERVISOR']);
+      allow create: if hasAnyRole(['ADMIN', 'FINANCE', 'FINANCIAL_MANAGER']) && validBankAccountId(request.resource.data);
+      allow update: if hasAnyRole(['ADMIN', 'FINANCE', 'FINANCIAL_MANAGER', 'PRODUCTION_SUPERVISOR']) && validBankAccountId(request.resource.data);
       allow delete: if isAdmin();
     }
   }

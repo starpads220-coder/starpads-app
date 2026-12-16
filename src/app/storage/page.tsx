@@ -4,15 +4,12 @@ import { useState, useMemo, useEffect, useRef } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   collection,
-  query,
-  where,
   orderBy,
   addDoc,
   updateDoc,
   doc,
   getDocs,
   Timestamp,
-  writeBatch,
 } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import { StockIn, StockOut, PackSize, Batch, ProductionEntry } from "@/types";
@@ -30,7 +27,6 @@ import { ReportCard } from "@/components/reports/ReportCard";
 import type { PeriodSelection } from "@/components/reports/PeriodSelector";
 import { activeEmployeeOptions } from "@/lib/employees";
 import { buildStorageReport, buildWipReport } from "@/lib/storage-report";
-import { inventoryPositions, type InventoryTransaction } from "@/lib/inventory-accounting";
 import { useAuth } from "@/lib/auth-context";
 import { WIP_KEYS, WIP_LABELS, WIP_VERSION, calculateWip } from "@/lib/wip";
 
@@ -72,14 +68,14 @@ function getStoragePeriodBounds(period: StoragePeriod, customStart?: string, cus
 }
 
 export default function StoragePage() {
-  const { userRole } = useAuth();
-  const financialInventory = useRealtimeCollection<InventoryTransaction>("inventoryTransactions");
-  const financialPosition = useMemo(() => inventoryPositions(financialInventory.data), [financialInventory.data]);
+  const { user, userRole } = useAuth();
   const queryClient = useQueryClient();
   const [activeTab, setActiveTab] = useState<"dashboard" | "stock-in" | "stock-out" | "wip" | "analytics">("dashboard");
   const [saving, setSaving] = useState(false);
 
-  const visibleTabs = ["dashboard", "stock-in", "stock-out", "wip", "analytics"] as const;
+  const salesDispatchOnly = userRole?.role === "SALES_STAFF";
+  const visibleTabs = salesDispatchOnly ? ["stock-out"] as const : ["dashboard", "stock-in", "stock-out", "wip", "analytics"] as const;
+
 
   const [moveEntryId, setMoveEntryId] = useState<string | null>(null);
   // Dashboard batch selector — defaults to oldest active batch
@@ -458,50 +454,22 @@ export default function StoragePage() {
         return;
       }
       if (pendingSaleId) {
-        const existingLinked = await getDocs(query(collection(db, "stockOuts"), where("saleId", "==", pendingSaleId)));
-        if (!existingLinked.empty) {
-          throw new Error("Stock-out has already been recorded for this sale.");
-        }
-        const stockOutRef = doc(collection(db, "stockOuts"));
-        const atomicWrite = writeBatch(db);
-        const finishedProducts = Object.entries(financialPosition.finishedByProduct).filter(([, row]) => row.quantity > 0 && row.value > 0);
-        if (finishedProducts.length === 0) throw new Error("No financially valued finished pads are available. Record Completed Pads on Manufacturing Inventory first.");
-        if (finishedProducts.length > 1) throw new Error("More than one finished-pad product is available. Select and dispatch the product from Manufacturing Inventory before completing this sale.");
-        const [finishedGood, finishedBalance] = finishedProducts[0];
-        const padQuantity = stockOutForm.quantity * PACK_SIZES[stockOutForm.packSize];
-        if (padQuantity > finishedBalance.quantity) throw new Error(`Only ${finishedBalance.quantity.toLocaleString()} financially valued pads are available.`);
-        const unitCost = finishedBalance.value / finishedBalance.quantity;
-        const costAmount = padQuantity * unitCost;
-        const cogsRef = doc(collection(db, "inventoryTransactions"));
-        atomicWrite.set(stockOutRef, { ...stockOutForm, batchRef, saleId: pendingSaleId, saleQuantity: stockOutForm.quantity, salePackSize: stockOutForm.packSize, createdAt: Timestamp.now() });
-        atomicWrite.set(cogsRef, {
-          date: stockOutForm.date,
-          type: "finished_goods_sale",
-          description: `Cost of pads sold - ${stockOutForm.customerRef || pendingSaleId}`,
-          reference: pendingSaleId,
-          notes: "Created automatically when the linked sale was dispatched.",
-          quantity: padQuantity,
-          finishedGood,
-          batchRef,
-          unitCost,
-          amount: costAmount,
-          linkedSaleId: pendingSaleId,
-          workflowVersion: 2,
-          createdAt: Timestamp.now(),
-          createdBy: userRole?.uid ?? "",
+        if (!user) throw new Error("Sign in before dispatching a sale.");
+        const response = await fetch("/api/inventory/dispatch", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${await user.getIdToken()}` },
+          body: JSON.stringify({ ...stockOutForm, batchRef, saleId: pendingSaleId }),
         });
-        atomicWrite.update(doc(db, "saleTransactions", pendingSaleId), {
-          stockOutIds: [stockOutRef.id],
-          stockStatus: "recorded",
-          inventoryCostEntryId: cogsRef.id,
-        });
-        await atomicWrite.commit();
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error ?? "Linked dispatch could not be saved.");
         setPendingSaleId(null);
       } else {
         await addDoc(collection(db, "stockOuts"), { ...stockOutForm, batchRef, createdAt: Timestamp.now() });
       }
       queryClient.invalidateQueries({ queryKey: ["stockOuts"] });
       setStockOutForm({ date: new Date().toISOString().split("T")[0], destination: "", customerRef: "", batchRef: "", packSize: "HALF_DOZEN", quantity: 0, dispatchedBy: "" });
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : "Stock-out could not be saved.", "error");
     } finally {
       setSaving(false);
     }
@@ -1058,7 +1026,7 @@ export default function StoragePage() {
             </div>
           </ChartCard>
         </div>
-        <form onSubmit={handleStockOutSubmit} className="bg-white rounded-lg shadow-sm border border-gray-200 p-6 space-y-4">
+        {(!salesDispatchOnly || pendingSaleId) && <form onSubmit={handleStockOutSubmit} className="bg-white rounded-lg shadow-sm border border-gray-200 p-6 space-y-4">
           <h2 className="text-lg font-semibold">Stock-Out Entry</h2>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             <div>
@@ -1128,7 +1096,7 @@ export default function StoragePage() {
               {saving ? "Saving..." : "Record Stock-Out"}
             </button>
           </div>
-        </form>
+        </form>}
 
         {/* Stock-Out Entries */}
         <div className="bg-white rounded-lg shadow-sm border border-gray-200 p-6 space-y-4">
@@ -1174,7 +1142,7 @@ export default function StoragePage() {
         </div>
       </>)}
 
-      <ReportCard title="Storage Report" subtitle="Stock movements, closing balances and work in progress across all batches" eastAfricaDates onGenerate={handleGenerateReport} />
+      {!salesDispatchOnly && <ReportCard title="Storage Report" subtitle="Stock movements, closing balances and work in progress across all batches" eastAfricaDates onGenerate={handleGenerateReport} />}
     </div>
     </RouteGuard>
   );

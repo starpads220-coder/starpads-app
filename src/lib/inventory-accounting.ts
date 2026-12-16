@@ -49,6 +49,8 @@ export interface InventoryTransaction {
   batchRef?: string;
   amount: number;
   settlementCode?: "1000" | "1030" | "2110" | "3060";
+  bankAccountId?: string;
+  payableSourceId?: string;
   linkedSaleId?: string;
   productionEntryId?: string;
   packVariant?: "STANDARD" | "MAX";
@@ -70,10 +72,10 @@ const PRODUCTION_WIP_KEY = "PRODUCTION";
 
 const emptyMaterials = (): InventoryPosition["rawByMaterial"] => Object.fromEntries(INVENTORY_MATERIALS.map(material => [material, { metres: 0, value: 0 }]));
 
-export function inventoryPosting(entry: InventoryTransaction): Pick<Journal, "date" | "debitCode" | "creditCode" | "amount" | "description"> | null {
+export function inventoryPosting(entry: InventoryTransaction): Pick<Journal, "date" | "debitCode" | "creditCode" | "amount" | "description" | "bankAccountId"> | null {
   const amount = Number(entry.amount);
   if (!Number.isFinite(amount) || amount <= 0) return null;
-  const base = { date: entry.date, amount, description: entry.description };
+  const base = { date: entry.date, amount, description: entry.description, bankAccountId: entry.bankAccountId };
   switch (entry.type) {
     case "raw_material_purchase": return { ...base, debitCode: entry.materialAccountCode ?? "1240", creditCode: entry.settlementCode === "2110" ? "2110" : entry.settlementCode === "1030" ? "1030" : "1000" };
     case "raw_material_opening": return { ...base, debitCode: entry.materialAccountCode ?? "1240", creditCode: "3060" };
@@ -89,6 +91,26 @@ export function inventoryPosting(entry: InventoryTransaction): Pick<Journal, "da
     case "finished_goods_loss": return { ...base, debitCode: "5070", creditCode: "1260" };
     case "inventory_supplier_payment": return { ...base, debitCode: "2110", creditCode: entry.settlementCode === "1030" ? "1030" : "1000" };
   }
+}
+
+export function inventoryPayableSources(entries: InventoryTransaction[], throughDate = "9999-12-31") {
+  const sources = entries.filter(entry => entry.date <= throughDate
+    && entry.settlementCode === "2110"
+    && (entry.type === "raw_material_purchase" || entry.type === "wip_conversion_cost"));
+  const payments = entries.filter(entry => entry.date <= throughDate && entry.type === "inventory_supplier_payment");
+  const unassignedPayments = payments.filter(entry => !entry.payableSourceId)
+    .reduce((sum, entry) => sum + (Number(entry.amount) || 0), 0);
+  const total = sources.reduce((sum, entry) => sum + (Number(entry.amount) || 0), 0)
+    - payments.reduce((sum, entry) => sum + (Number(entry.amount) || 0), 0);
+  return {
+    total,
+    unassignedPayments,
+    sources: sources.map(source => ({
+      entry: source,
+      remaining: (Number(source.amount) || 0) - payments.filter(payment => payment.payableSourceId === source.id)
+        .reduce((sum, payment) => sum + (Number(payment.amount) || 0), 0),
+    })),
+  };
 }
 
 export function inventoryPositions(entries: InventoryTransaction[], throughDate = "9999-12-31", excludedId = ""): InventoryPosition {
@@ -171,7 +193,7 @@ export function inventoryHistoryIssue(entries: InventoryTransaction[]) {
   const sorted = [...entries].sort((a, b) => a.date.localeCompare(b.date));
   let inventoryPayable = 0;
   for (let index = 0; index < sorted.length; index++) {
-    if (sorted[index].type === "raw_material_purchase" && sorted[index].settlementCode === "2110") inventoryPayable += Number(sorted[index].amount) || 0;
+    if (["raw_material_purchase", "wip_conversion_cost"].includes(sorted[index].type) && sorted[index].settlementCode === "2110") inventoryPayable += Number(sorted[index].amount) || 0;
     if (sorted[index].type === "inventory_supplier_payment") inventoryPayable -= Number(sorted[index].amount) || 0;
     if (inventoryPayable < -0.01) return `Inventory Accounts Payable would become negative after ${sorted[index].date}.`;
     const position = inventoryPositions(sorted.slice(0, index + 1), sorted[index].date);
@@ -221,8 +243,11 @@ export function validateInventoryTransaction(entry: Omit<InventoryTransaction, "
     if (quantity > available.quantity + 0.0001 || amount > available.value + 0.01) throw new Error(`Insufficient finished goods. Available: ${available.quantity.toLocaleString()} units valued at UGX ${available.value.toLocaleString()}.`);
   }
   if (entry.type === "inventory_supplier_payment") {
-    const payable = existing.filter(item => item.id !== excludedId && item.date <= entry.date).reduce((sum, item) => sum + (item.type === "raw_material_purchase" && item.settlementCode === "2110" ? Number(item.amount) || 0 : item.type === "inventory_supplier_payment" ? -(Number(item.amount) || 0) : 0), 0);
-    if (amount > payable + 0.01) throw new Error(`Supplier payment exceeds inventory Accounts Payable. Available payable: UGX ${payable.toLocaleString()}.`);
+    const payable = inventoryPayableSources(existing.filter(item => item.id !== excludedId), entry.date);
+    if (amount > payable.total + 0.01) throw new Error(`Supplier payment exceeds inventory Accounts Payable. Available payable: UGX ${payable.total.toLocaleString()}.`);
+    const source = payable.sources.find(item => item.entry.id === entry.payableSourceId);
+    if (!source) throw new Error("Select the credit purchase or production cost being paid.");
+    if (amount > source.remaining - payable.unassignedPayments + 0.01) throw new Error("This payment exceeds the confirmed outstanding value of the selected source. Review historical unlinked payments first.");
   }
   if (entry.type === "finished_goods_sale" && entry.linkedSaleId && existing.some(item => item.id !== excludedId && item.type === "finished_goods_sale" && item.linkedSaleId === entry.linkedSaleId)) throw new Error("This sale is already linked to a finished-goods cost entry.");
   return { ...entry, amount, metres, stockQuantity: metres, quantity, rolls, purchaseUnits: rolls, unitCost: Number(entry.unitCost) || (quantity > 0 ? amount / quantity : 0), description: entry.description.trim(), reference: entry.reference?.trim() ?? "", notes: entry.notes?.trim() ?? "", batchRef: entry.batchRef?.trim() ?? "", finishedGood: entry.finishedGood?.trim() ?? "", linkedSaleId: entry.linkedSaleId?.trim() ?? "" };

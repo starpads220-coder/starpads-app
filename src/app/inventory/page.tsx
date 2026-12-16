@@ -1,13 +1,14 @@
 "use client";
 
-import { useMemo, useState, type FormEvent } from "react";
+import { useMemo, useRef, useState, type FormEvent } from "react";
 import { addDoc, collection, doc, Timestamp, where, writeBatch } from "firebase/firestore";
 import { RouteGuard } from "@/components/auth/RouteGuard";
 import { useAuth } from "@/lib/auth-context";
 import { db } from "@/lib/firebase";
+import { BankSelector } from "@/components/BankSelector";
 import { useRealtimeCollection } from "@/hooks/use-firestore-query";
 import { MATERIAL_CATALOG, materialDefinition, unitLabel } from "@/lib/material-catalog";
-import { inventoryHistoryIssue, inventoryPositions, inventoryTypeLabel, validateInventoryTransaction, type InventoryTransaction, type InventoryTransactionType } from "@/lib/inventory-accounting";
+import { inventoryHistoryIssue, inventoryPayableSources, inventoryPositions, inventoryTypeLabel, validateInventoryTransaction, type InventoryTransaction, type InventoryTransactionType } from "@/lib/inventory-accounting";
 import type { Batch, ProductionEntry } from "@/types";
 
 type Tab = "overview" | "materials" | "production" | "completed" | "finished" | "adjustments" | "history";
@@ -18,8 +19,8 @@ const input = "mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm f
 
 const blank = () => ({
   action: "receive" as Action, date: today(), material: "PUL", purchaseUnits: "", stockQuantity: "", unitCost: "",
-  supplierName: "", reference: "", warehouseLocation: "Main Store", deliveryCost: "", otherLandedCost: "", settlementCode: "1000",
-  batchRef: "", productionEntryId: "", packVariant: "STANDARD" as "STANDARD" | "MAX", finishedGood: "Standard Reusable Pad Pack", completedQuantity: "", totalValue: "", rejectedQuantity: "", reason: "", notes: "", wasteArea: "materials" as "materials" | "production",
+  supplierName: "", payableSourceId: "", reference: "", warehouseLocation: "Main Store", deliveryCost: "", otherLandedCost: "", settlementCode: "1000", bankAccountId: "baroda",
+  batchRef: "", productionEntryId: "", packVariant: "STANDARD" as "STANDARD" | "MAX", finishedGood: "Standard Reusable Pad Pack", completedQuantity: "", totalValue: "", rejectedQuantity: "", reason: "", notes: "", wasteArea: "materials" as "materials" | "production" | "finished",
   conversionCostCategory: "factory_overhead" as "direct_labor" | "factory_overhead" | "outside_processing",
 });
 
@@ -34,7 +35,7 @@ const ACTIONS: { id: Action; label: string; help: string }[] = [
 ];
 
 export default function ManufacturingInventoryPage() {
-  const { userRole } = useAuth();
+  const { user, userRole } = useAuth();
   const inventory = useRealtimeCollection<InventoryTransaction>("inventoryTransactions");
   const batchesQuery = useRealtimeCollection<Batch>("batches");
   const productionEntries = useRealtimeCollection<ProductionEntry>("productionEntries", [where("stageId", "==", "STG-10")]);
@@ -43,6 +44,7 @@ export default function ManufacturingInventoryPage() {
   const [form, setForm] = useState(blank);
   const [message, setMessage] = useState("");
   const [saving, setSaving] = useState(false);
+  const paymentRequestRef = useRef<{ signature: string; id: string } | null>(null);
   const canPost = ["ADMIN", "FINANCE", "FINANCIAL_MANAGER", "STORE_MANAGER", "PRODUCTION_SUPERVISOR"].includes(userRole?.role ?? "");
   const position = useMemo(() => inventoryPositions(inventory.data), [inventory.data]);
   const material = materialDefinition(form.material);
@@ -54,12 +56,16 @@ export default function ManufacturingInventoryPage() {
   const landedCost = purchaseCost + (Number(form.deliveryCost) || 0) + (Number(form.otherLandedCost) || 0);
   const averageUnitCost = selectedRaw.metres > 0 ? selectedRaw.value / selectedRaw.metres : 0;
   const finishedRows = Object.entries(position.finishedByProduct).filter(([, row]) => row.quantity !== 0 || row.value !== 0);
-  const payable = inventory.data.reduce((sum, entry) => sum + (entry.type === "raw_material_purchase" && entry.settlementCode === "2110" ? entry.amount : entry.type === "inventory_supplier_payment" ? -entry.amount : 0), 0);
+  const selectedFinishedBalance = position.finishedByProduct[form.finishedGood] ?? { quantity: 0, value: 0 };
+  const finishedLossUnitCost = selectedFinishedBalance.quantity > 0 ? selectedFinishedBalance.value / selectedFinishedBalance.quantity : 0;
+  const payableSources = useMemo(() => inventoryPayableSources(inventory.data, form.date), [inventory.data, form.date]);
+  const payable = payableSources.total;
   const statementPreviewAmount = form.action === "receive" ? landedCost
     : form.action === "issue" ? stockQuantity * averageUnitCost
       : form.action === "return" ? stockQuantity * (averageUnitCost || (productionWipValue / Math.max(stockQuantity, 1)))
       : form.action === "completed" ? (Number(form.completedQuantity) || 0) * (Number(form.unitCost) || 0)
-        : form.action === "waste" ? form.wasteArea === "production" ? Number(form.totalValue) || 0 : stockQuantity * averageUnitCost
+        : form.action === "waste" ? form.wasteArea === "production" ? Number(form.totalValue) || 0
+          : form.wasteArea === "finished" ? (Number(form.completedQuantity) || 0) * finishedLossUnitCost : stockQuantity * averageUnitCost
           : Number(form.totalValue) || 0;
   const pendingFinishedEntries = productionEntries.data
     .filter(entry => entry.stageId === "STG-10" && !entry.movedToStockAt)
@@ -96,9 +102,17 @@ export default function ManufacturingInventoryPage() {
         unitCost = quantity > 0 ? amount / quantity : 0; entryStockQuantity = 0;
       }
       else if (form.action === "waste") {
-        type = form.wasteArea === "production" ? "wip_wastage" : "raw_material_loss";
-        amount = form.wasteArea === "production" ? Number(form.totalValue) || 0 : stockQuantity * averageUnitCost;
-        unitCost = form.wasteArea === "production" ? 0 : averageUnitCost;
+        type = form.wasteArea === "production" ? "wip_wastage" : form.wasteArea === "finished" ? "finished_goods_loss" : "raw_material_loss";
+        if (form.wasteArea === "finished") {
+          quantity = Number(form.completedQuantity) || 0;
+          entryStockQuantity = 0;
+          unitCost = finishedLossUnitCost;
+          amount = quantity * unitCost;
+        } else {
+          amount = form.wasteArea === "production" ? Number(form.totalValue) || 0 : stockQuantity * averageUnitCost;
+          unitCost = form.wasteArea === "production" ? 0 : averageUnitCost;
+          if (form.wasteArea === "production") entryStockQuantity = 0;
+        }
       } else { type = "inventory_supplier_payment"; amount = Number(form.totalValue) || 0; entryStockQuantity = 0; }
 
       const description = form.action === "receive" ? `Received ${material.name} from ${form.supplierName || "supplier"}`
@@ -115,7 +129,8 @@ export default function ManufacturingInventoryPage() {
         rolls: Number(form.purchaseUnits) || 0, purchaseUnits: Number(form.purchaseUnits) || 0, metres: entryStockQuantity, stockQuantity: entryStockQuantity,
         stockUnit: material.stockUnit, purchaseUnit: material.purchaseUnit, unitCost, quantity, finishedPacks: form.action === "completed" ? selectedFinishedEntry?.actualPieces : undefined, finishedGood: form.action === "completed" ? `${form.packVariant === "MAX" ? "Maxi" : "Standard"} Reusable Pad` : form.finishedGood, batchRef: form.action === "completed" ? selectedFinishedEntry?.batchRef ?? form.batchRef : productionReference ? "PRODUCTION" : "",
         amount, settlementCode: ["receive", "supplier_payment", "production_cost"].includes(form.action) ? form.settlementCode as "1000" | "1030" | "2110" : undefined,
-        supplierName: form.supplierName, warehouseLocation: form.warehouseLocation, deliveryCost: Number(form.deliveryCost) || 0,
+        bankAccountId: ["receive", "supplier_payment", "production_cost"].includes(form.action) && form.settlementCode === "1000" ? form.bankAccountId : undefined,
+        supplierName: form.supplierName, payableSourceId: form.action === "supplier_payment" ? form.payableSourceId : undefined, warehouseLocation: form.warehouseLocation, deliveryCost: Number(form.deliveryCost) || 0,
         otherLandedCost: Number(form.otherLandedCost) || 0, materialAccountCode: material.accountCode, conversionCostCategory: form.conversionCostCategory,
       }, inventory.data);
       const simulated = [...inventory.data, { ...candidate, id: "new" }];
@@ -130,6 +145,21 @@ export default function ManufacturingInventoryPage() {
         atomicWrite.set(stockInRef, { date: selectedFinishedEntry.date, batchRef: selectedFinishedEntry.batchRef, packSize: "ONE_PACK", packVariant: form.packVariant, quantity: selectedFinishedEntry.actualPieces, receivedBy: selectedFinishedEntry.employeeId, notes: `Automatically moved from STG-10 and valued as ${form.packVariant === "MAX" ? "Maxi" : "Standard"}.`, productionEntryId: selectedFinishedEntry.id, inventoryTransactionId: inventoryRef.id, createdAt: Timestamp.now() });
         atomicWrite.update(doc(db, "productionEntries", selectedFinishedEntry.id), { movedToStockAt: Timestamp.now(), inventoryValuedAt: Timestamp.now(), inventoryTransactionId: inventoryRef.id, stockInId: stockInRef.id, packVariant: form.packVariant, unitInventoryValue: unitCost });
         await atomicWrite.commit();
+      } else if (["raw_material_purchase", "wip_conversion_cost", "inventory_supplier_payment"].includes(type)
+        && ["1000", "1030"].includes(candidate.settlementCode ?? "")) {
+        if (!user) throw new Error("Sign in before recording an inventory payment.");
+        const signature = JSON.stringify(saved);
+        if (!paymentRequestRef.current || paymentRequestRef.current.signature !== signature) {
+          paymentRequestRef.current = { signature, id: doc(collection(db, "inventoryTransactions")).id };
+        }
+        const response = await fetch("/api/inventory/payment", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${await user.getIdToken()}` },
+          body: JSON.stringify({ id: paymentRequestRef.current.id, entry: saved }),
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error ?? "Inventory payment could not be saved.");
+        paymentRequestRef.current = null;
       } else await addDoc(collection(db, "inventoryTransactions"), { ...saved, workflowVersion: 2, createdAt: Timestamp.now(), createdBy: userRole?.uid ?? "" });
       const actionLabel = ACTIONS.find(item => item.id === form.action)?.label;
       setForm(blank()); // clear form so reopening shows a fresh record and avoids accidental duplicate submissions
@@ -165,12 +195,19 @@ export default function ManufacturingInventoryPage() {
         {form.action === "receive" && <><label className="text-sm">Delivery cost<input type="number" min="0" step="0.01" className={input} value={form.deliveryCost} onChange={e => setForm({ ...form, deliveryCost: e.target.value })} /></label><label className="text-sm">Other landed cost<input type="number" min="0" step="0.01" className={input} value={form.otherLandedCost} onChange={e => setForm({ ...form, otherLandedCost: e.target.value })} /></label><label className="text-sm">Paid From / Credit<select className={input} value={form.settlementCode} onChange={e => setForm({ ...form, settlementCode: e.target.value })}><option value="1000">Bank</option><option value="1030">Cash</option><option value="2110">Accounts Payable</option></select></label><label className="text-sm">Warehouse<input className={input} value={form.warehouseLocation} onChange={e => setForm({ ...form, warehouseLocation: e.target.value })} /></label></>}
         {form.action === "production_cost" && <><label className="text-sm">Cost category<select className={input} value={form.conversionCostCategory} onChange={e => setForm({ ...form, conversionCostCategory: e.target.value as typeof form.conversionCostCategory })}><option value="direct_labor">Approved Direct Labor</option><option value="factory_overhead">Factory Overhead</option><option value="outside_processing">Outside Processing</option></select></label><label className="text-sm">Amount<input required type="number" min="0.01" step="0.01" className={input} value={form.totalValue} onChange={e => setForm({ ...form, totalValue: e.target.value })} /></label><label className="text-sm">Paid From / Credit<select className={input} value={form.settlementCode} onChange={e => setForm({ ...form, settlementCode: e.target.value })}><option value="1000">Bank</option><option value="1030">Cash</option><option value="2110">Accounts Payable</option></select></label></>}
         {form.action === "completed" && <><label className="text-sm">Product type<select required className={input} value={form.packVariant} onChange={e => { const packVariant = e.target.value as typeof form.packVariant; setForm({ ...form, packVariant, unitCost: packVariant === "MAX" ? "13000" : "12000" }); }}><option value="STANDARD">Standard — 3 pads</option><option value="MAX">Maxi — 3 pads</option></select></label><label className="text-sm">Finished packs<input readOnly className={`${input} bg-gray-50`} value={form.completedQuantity} /><span className="mt-1 block text-xs text-gray-500">Automatically taken from STG-10. Total pads: {((Number(form.completedQuantity) || 0) * 3).toLocaleString()}.</span></label><label className="text-sm">Inventory value per pack (UGX)<input required type="number" min="0.01" step="0.01" className={input} value={form.unitCost} onChange={e => setForm({ ...form, unitCost: e.target.value })} /><span className="mt-1 block text-xs text-gray-500">Suggested Standard: UGX 12,000; Maxi: UGX 13,000. The total cannot exceed available production WIP.</span></label><label className="text-sm">Total finished-goods value<input readOnly className={`${input} bg-gray-50 font-semibold`} value={(Number(form.completedQuantity) || 0) * (Number(form.unitCost) || 0)} /></label></>}
-        {form.action === "waste" && <><label className="text-sm">Where did the loss occur?<select className={input} value={form.wasteArea} onChange={e => setForm({ ...form, wasteArea: e.target.value as typeof form.wasteArea })}><option value="materials">Materials in store</option><option value="production">Work in production</option></select></label>{form.wasteArea === "materials" && <><label className="text-sm">Material<select className={input} value={form.material} onChange={e => setForm({ ...form, material: e.target.value })}>{MATERIAL_CATALOG.map(item => <option key={item.code} value={item.code}>{item.name} ({unitLabel(item.stockUnit)})</option>)}</select></label><label className="text-sm">Quantity lost ({unitLabel(material.stockUnit)})<input required type="number" min="0.0001" step="0.0001" className={input} value={form.stockQuantity} onChange={e => setForm({ ...form, stockQuantity: e.target.value })} /></label></>}<label className="text-sm">Loss value {form.wasteArea === "materials" ? "(calculated)" : ""}<input required={form.wasteArea === "production"} readOnly={form.wasteArea === "materials"} type="number" min="0.01" step="0.01" className={input} value={form.wasteArea === "production" ? form.totalValue : String(stockQuantity * averageUnitCost || "")} onChange={e => setForm({ ...form, totalValue: e.target.value })} /></label><label className="text-sm md:col-span-2">Reason<input required className={input} value={form.reason} onChange={e => setForm({ ...form, reason: e.target.value })} /></label></>}
-        {form.action === "supplier_payment" && <><label className="text-sm">Supplier<input required className={input} value={form.supplierName} onChange={e => setForm({ ...form, supplierName: e.target.value })} /></label><label className="text-sm">Amount<input required type="number" min="0.01" step="0.01" className={input} value={form.totalValue} onChange={e => setForm({ ...form, totalValue: e.target.value })} /><span className="mt-1 block text-xs text-gray-500">Available inventory payable: {money(payable)}</span></label><label className="text-sm">Payment source<select className={input} value={form.settlementCode} onChange={e => setForm({ ...form, settlementCode: e.target.value })}><option value="1000">Bank</option><option value="1030">Cash</option></select></label></>}
+        {form.action === "waste" && <>
+          <label className="text-sm">Where did the loss occur?<select className={input} value={form.wasteArea} onChange={e => setForm({ ...form, wasteArea: e.target.value as typeof form.wasteArea, finishedGood: e.target.value === "finished" ? finishedRows.find(([, row]) => row.quantity > 0 && row.value > 0)?.[0] ?? "" : form.finishedGood })}><option value="materials">Materials in store</option><option value="production">Work in production</option><option value="finished">Finished goods</option></select></label>
+          {form.wasteArea === "materials" && <><label className="text-sm">Material<select className={input} value={form.material} onChange={e => setForm({ ...form, material: e.target.value })}>{MATERIAL_CATALOG.map(item => <option key={item.code} value={item.code}>{item.name} ({unitLabel(item.stockUnit)})</option>)}</select></label><label className="text-sm">Quantity lost ({unitLabel(material.stockUnit)})<input required type="number" min="0.0001" step="0.0001" className={input} value={form.stockQuantity} onChange={e => setForm({ ...form, stockQuantity: e.target.value })} /></label></>}
+          {form.wasteArea === "finished" && <><label className="text-sm">Finished product<select required className={input} value={form.finishedGood} onChange={e => setForm({ ...form, finishedGood: e.target.value })}><option value="">Select valued product...</option>{finishedRows.filter(([, row]) => row.quantity > 0 && row.value > 0).map(([name, row]) => <option key={name} value={name}>{name} - {row.quantity.toLocaleString()} pads</option>)}</select></label><label className="text-sm">Pads lost<input required type="number" min="1" step="1" className={input} value={form.completedQuantity} onChange={e => setForm({ ...form, completedQuantity: e.target.value })} /></label></>}
+          <label className="text-sm">Loss value {form.wasteArea !== "production" ? "(calculated)" : ""}<input required={form.wasteArea === "production"} readOnly={form.wasteArea !== "production"} type="number" min="0.01" step="0.01" className={input} value={form.wasteArea === "production" ? form.totalValue : String(form.wasteArea === "finished" ? (Number(form.completedQuantity) || 0) * finishedLossUnitCost || "" : stockQuantity * averageUnitCost || "")} onChange={e => setForm({ ...form, totalValue: e.target.value })} /></label>
+          <label className="text-sm md:col-span-2">Reason<input required className={input} value={form.reason} onChange={e => setForm({ ...form, reason: e.target.value })} /></label>
+        </>}
+        {form.action === "supplier_payment" && <><label className="text-sm">Credit obligation<select required className={input} value={form.payableSourceId} onChange={e => setForm({ ...form, payableSourceId: e.target.value })}><option value="">Select purchase or production cost...</option>{payableSources.sources.filter(source => source.remaining - payableSources.unassignedPayments > 0).map(source => <option key={source.entry.id} value={source.entry.id}>{source.entry.date} - {source.entry.supplierName || source.entry.description} - {money(source.remaining - payableSources.unassignedPayments)}</option>)}</select></label><label className="text-sm">Supplier<input required className={input} value={form.supplierName} onChange={e => setForm({ ...form, supplierName: e.target.value })} /></label><label className="text-sm">Amount<input required type="number" min="0.01" step="0.01" className={input} value={form.totalValue} onChange={e => setForm({ ...form, totalValue: e.target.value })} /><span className="mt-1 block text-xs text-gray-500">Available inventory payable: {money(payable)}</span></label><label className="text-sm">Payment source<select className={input} value={form.settlementCode} onChange={e => setForm({ ...form, settlementCode: e.target.value })}><option value="1000">Bank</option><option value="1030">Cash</option></select></label></>}
+        {["receive", "supplier_payment", "production_cost"].includes(form.action) && form.settlementCode === "1000" && <BankSelector value={form.bankAccountId} onChange={bankAccountId => setForm({ ...form, bankAccountId })} />}
         <><label className="text-sm">Reference<input className={input} value={form.reference} onChange={e => setForm({ ...form, reference: e.target.value })} placeholder="Invoice, requisition, or internal reference" /></label><label className="text-sm md:col-span-2">Notes<input className={input} value={form.notes} onChange={e => setForm({ ...form, notes: e.target.value })} /></label></>
       </div>
       {form.action === "receive" && <div className="grid gap-3 rounded-xl bg-gray-50 p-4 text-sm sm:grid-cols-3"><div><span className="block text-gray-500">Purchase cost</span><strong>{money(purchaseCost)}</strong></div><div><span className="block text-gray-500">Total landed value</span><strong>{money(landedCost)}</strong></div><div><span className="block text-gray-500">Landed cost per {material.stockUnit}</span><strong>{money(stockQuantity > 0 ? landedCost / stockQuantity : 0)}</strong></div></div>}
-      <StatementImpact action={form.action} wasteArea={form.wasteArea} settlementCode={form.settlementCode} materialAccountCode={material.accountCode} amount={statementPreviewAmount} />
+      <StatementImpact action={form.action} wasteArea={form.wasteArea} settlementCode={form.settlementCode} materialAccountCode={material.accountCode} payableSource={payableSources.sources.find(source => source.entry.id === form.payableSourceId)?.entry} amount={statementPreviewAmount} />
       <button disabled={saving} className="rounded-lg bg-gray-900 px-5 py-2.5 font-semibold text-white disabled:opacity-50">{saving ? "Saving..." : ACTIONS.find(item => item.id === form.action)?.label}</button>
     </form>}
 
@@ -250,7 +287,7 @@ function LegacyStatementImpact({ action, wasteArea, settlementCode, materialAcco
 
 void LegacyStatementImpact;
 
-function StatementImpact({ action, wasteArea, settlementCode, materialAccountCode, amount }: { action: Action; wasteArea: "materials" | "production"; settlementCode: string; materialAccountCode: "1240" | "1270"; amount: number }) {
+function StatementImpact({ action, wasteArea, settlementCode, materialAccountCode, payableSource, amount }: { action: Action; wasteArea: "materials" | "production" | "finished"; settlementCode: string; materialAccountCode: "1240" | "1270"; payableSource?: InventoryTransaction; amount: number }) {
   const paymentCode = settlementCode === "2110" ? "2110" : settlementCode === "1030" ? "1030" : "1000";
   const materialCode = materialAccountCode;
   let postings: ImpactPosting[] = [];
@@ -263,7 +300,7 @@ function StatementImpact({ action, wasteArea, settlementCode, materialAccountCod
     postings = [{ code: materialCode, name: IMPACT_ACCOUNTS[materialCode], side: "Debit" }, { code: paymentCode, name: IMPACT_ACCOUNTS[paymentCode], side: "Credit" }];
     balanceSheetEffects = [{ name: IMPACT_ACCOUNTS[materialCode], change: "Increases" }, { name: IMPACT_ACCOUNTS[paymentCode], change: paymentCode === "2110" ? "Increases" : "Decreases" }];
     if (paymentCode === "2110") cashFlowNote = "No element affected until the supplier is paid.";
-    else cashFlowEffects = [{ name: "Purchases of Raw Materials", change: "Increases", note: "Cash outflow" }];
+    else cashFlowEffects = [{ name: materialCode === "1270" ? "Packaging Materials" : "Purchases of Raw Materials", change: "Increases", note: "Cash outflow" }];
   } else if (action === "issue") {
     postings = [{ code: "1250", name: IMPACT_ACCOUNTS["1250"], side: "Debit" }, { code: materialCode, name: IMPACT_ACCOUNTS[materialCode], side: "Credit" }];
     balanceSheetEffects = [{ name: IMPACT_ACCOUNTS["1250"], change: "Increases" }, { name: IMPACT_ACCOUNTS[materialCode], change: "Decreases" }];
@@ -279,7 +316,7 @@ function StatementImpact({ action, wasteArea, settlementCode, materialAccountCod
     postings = [{ code: "1260", name: IMPACT_ACCOUNTS["1260"], side: "Debit" }, { code: "1250", name: IMPACT_ACCOUNTS["1250"], side: "Credit" }];
     balanceSheetEffects = [{ name: IMPACT_ACCOUNTS["1260"], change: "Increases" }, { name: IMPACT_ACCOUNTS["1250"], change: "Decreases" }];
   } else if (action === "waste") {
-    const inventoryCode = wasteArea === "production" ? "1250" : materialCode;
+    const inventoryCode = wasteArea === "production" ? "1250" : wasteArea === "finished" ? "1260" : materialCode;
     postings = [{ code: "5070", name: IMPACT_ACCOUNTS["5070"], side: "Debit" }, { code: inventoryCode, name: IMPACT_ACCOUNTS[inventoryCode], side: "Credit" }];
     balanceSheetEffects = [{ name: IMPACT_ACCOUNTS[inventoryCode], change: "Decreases" }];
     incomeStatementEffects = [
@@ -292,7 +329,9 @@ function StatementImpact({ action, wasteArea, settlementCode, materialAccountCod
   } else {
     postings = [{ code: "2110", name: IMPACT_ACCOUNTS["2110"], side: "Debit" }, { code: paymentCode, name: IMPACT_ACCOUNTS[paymentCode], side: "Credit" }];
     balanceSheetEffects = [{ name: IMPACT_ACCOUNTS["2110"], change: "Decreases" }, { name: IMPACT_ACCOUNTS[paymentCode], change: "Decreases" }];
-    cashFlowEffects = [{ name: "Purchases of Raw Materials", change: "Increases", note: "Cash outflow" }];
+    const cashFlowName = payableSource?.type === "wip_conversion_cost" ? "Other production costs"
+      : payableSource?.materialAccountCode === "1270" ? "Packaging Materials" : "Purchases of Raw Materials";
+    cashFlowEffects = [{ name: cashFlowName, change: "Increases", note: "Cash outflow" }];
   }
 
   return <section className="rounded-xl border border-blue-200 bg-blue-50/60 p-4 text-sm text-gray-800" aria-label="Accounts affected" aria-live="polite">

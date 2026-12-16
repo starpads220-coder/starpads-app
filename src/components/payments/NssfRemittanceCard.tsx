@@ -8,11 +8,12 @@ import { useRealtimeCollection } from "@/hooks/use-firestore-query";
 import { showToast } from "@/components/ui/Toast";
 import type { Expense, NssfRemittance, Payment } from "@/types";
 import { affectsPayrollAccounts } from "@/lib/payroll-accounting";
+import { BankSelector } from "@/components/BankSelector";
 
 const today = () => new Date().toISOString().slice(0, 10);
 const currentMonth = () => new Date().toISOString().slice(0, 7);
 const money = (amount: number) => `UGX ${amount.toLocaleString("en-US", { maximumFractionDigits: 2 })}`;
-const emptyForm = () => ({ paymentDate: today(), returnPeriod: currentMonth(), amount: "", paymentSourceCode: "" as "" | "1000" | "1030", reference: "", notes: "" });
+const emptyForm = () => ({ paymentDate: today(), returnPeriod: currentMonth(), amount: "", paymentSourceCode: "" as "" | "1000" | "1030", bankAccountId: "baroda", reference: "", notes: "" });
 
 export function NssfRemittanceCard() {
   const { user, userRole } = useAuth();
@@ -36,7 +37,7 @@ export function NssfRemittanceCard() {
   const reset = () => { setForm(emptyForm()); setEditingId(null); setOpen(false); };
   const beginEdit = (entry: NssfRemittance) => {
     setEditingId(entry.id);
-    setForm({ paymentDate: entry.paymentDate, returnPeriod: entry.returnPeriod, amount: String(entry.amount), paymentSourceCode: entry.paymentSourceCode, reference: entry.reference ?? "", notes: entry.notes ?? "" });
+    setForm({ paymentDate: entry.paymentDate, returnPeriod: entry.returnPeriod, amount: String(entry.amount), paymentSourceCode: entry.paymentSourceCode, bankAccountId: entry.bankAccountId ?? "baroda", reference: entry.reference ?? "", notes: entry.notes ?? "" });
     setOpen(true);
   };
 
@@ -75,7 +76,7 @@ export function NssfRemittanceCard() {
         const targetBase = Math.max(0, controlledTarget - (oldPeriod === form.returnPeriod ? oldAmount : 0), observedOther);
         if (amount > Math.max(0, totalServerWithheld - targetBase)) throw new Error(`Insufficient balance. The current NSSF Payable balance is ${money(Math.max(0, totalServerWithheld - targetBase))}.`);
         const now = Timestamp.now();
-        const payload = { paymentDate: form.paymentDate, returnPeriod: form.returnPeriod, amount, paymentSourceCode: form.paymentSourceCode, reference: form.reference.trim(), notes: form.notes.trim() };
+        const payload = { paymentDate: form.paymentDate, returnPeriod: form.returnPeriod, amount, paymentSourceCode: form.paymentSourceCode, ...(form.paymentSourceCode === "1000" ? { bankAccountId: form.bankAccountId } : {}), reference: form.reference.trim(), notes: form.notes.trim() };
         if (editingId) transaction.update(remittanceRef, { ...payload, updatedBy: user.uid, updatedAt: now });
         else transaction.set(remittanceRef, { ...payload, createdBy: user.uid, createdByRole: userRole?.role ?? "", createdAt: now });
         transaction.set(targetBalanceRef, { totalRemitted: targetBase + amount, updatedAt: now, updatedBy: user.uid });
@@ -113,6 +114,7 @@ export function NssfRemittanceCard() {
       <label className="text-sm font-medium text-gray-700">Period covered<input required type="month" value={form.returnPeriod} onChange={event => setForm(value => ({ ...value, returnPeriod: event.target.value }))} className="mt-1 w-full rounded-md border border-gray-300 px-3 py-2" /></label>
       <label className="text-sm font-medium text-gray-700">Amount<input required type="number" min="1" step="1" max={periodOutstanding || undefined} value={form.amount} onChange={event => setForm(value => ({ ...value, amount: event.target.value }))} className="mt-1 w-full rounded-md border border-gray-300 px-3 py-2" placeholder="UGX" /><span className="mt-1 block text-xs text-gray-500">Available for {form.returnPeriod}: {money(periodOutstanding)}</span></label>
       <label className="text-sm font-medium text-gray-700">Paid from<select required value={form.paymentSourceCode} onChange={event => setForm(value => ({ ...value, paymentSourceCode: event.target.value as "" | "1000" | "1030" }))} className="mt-1 w-full rounded-md border border-gray-300 px-3 py-2"><option value="">Select Cash or Bank...</option><option value="1030">Cash</option><option value="1000">Bank</option></select></label>
+      {form.paymentSourceCode === "1000" && <BankSelector value={form.bankAccountId} onChange={bankAccountId => setForm(value => ({ ...value, bankAccountId }))} label="Pay from bank" />}
       <label className="text-sm font-medium text-gray-700">Reference (optional)<input type="text" value={form.reference} onChange={event => setForm(value => ({ ...value, reference: event.target.value }))} className="mt-1 w-full rounded-md border border-gray-300 px-3 py-2" /></label>
       <label className="text-sm font-medium text-gray-700">Notes / Description (optional)<input type="text" value={form.notes} onChange={event => setForm(value => ({ ...value, notes: event.target.value }))} className="mt-1 w-full rounded-md border border-gray-300 px-3 py-2" /></label>
       <div className="flex justify-end md:col-span-2"><button disabled={saving || periodOutstanding <= 0} className="rounded-md bg-blue-700 px-5 py-2 text-sm font-medium text-white hover:bg-blue-800 disabled:opacity-50">{saving ? "Saving..." : editingId ? "Update NSSF Remittance" : "Confirm NSSF Remittance"}</button></div>

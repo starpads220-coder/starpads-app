@@ -55,6 +55,7 @@ export interface FinancialStatements {
   grantsAndDonationsReceived: number;
   totalCashReceived: number;
   cashPaidForRawMaterials: number;
+  cashPaidForPackagingMaterials: number;
   cashPaidForCarriageInwards: number;
   cashPaidForDirectLabor: number;
   cashPaidForOtherProductionCosts: number;
@@ -218,6 +219,8 @@ export function buildFinancialStatements(
   }
   const operatingCashExpenses = new Map(OPERATING_EXPENSE_NAMES.map(name => [name.toLocaleLowerCase(), { name, amount: 0 }]));
   let cashPaidForRawMaterials = 0;
+  let cashPaidForPackagingMaterials = 0;
+  let cashPaidForPayableConversionCosts = 0;
   let cashPaidForCarriageInwards = 0;
   for (const entry of periodExpenses) {
     const amount = actualCashAmount(entry, "expense");
@@ -231,15 +234,24 @@ export function buildFinancialStatements(
     }
   }
   cashPaidForRawMaterials += productionCostTotal("purchases_raw_materials");
-  cashPaidForRawMaterials += inventoryTransactions
-    .filter(entry => entry.date >= start && entry.date <= end && ((entry.type === "raw_material_purchase" && ["1000", "1030"].includes(entry.settlementCode ?? "")) || entry.type === "inventory_supplier_payment"))
-    .reduce((sum, entry) => sum + (Number(entry.amount) || 0), 0);
+  const payableSources = new Map(inventoryTransactions.map(entry => [entry.id, entry]));
+  for (const entry of inventoryTransactions.filter(item => item.date >= start && item.date <= end)) {
+    const immediatePurchase = entry.type === "raw_material_purchase" && ["1000", "1030"].includes(entry.settlementCode ?? "");
+    if (!immediatePurchase && entry.type !== "inventory_supplier_payment") continue;
+    const source = entry.type === "inventory_supplier_payment"
+      ? payableSources.get(entry.payableSourceId ?? "")
+      : entry;
+    const amount = Number(entry.amount) || 0;
+    if (source?.type === "wip_conversion_cost") cashPaidForPayableConversionCosts += amount;
+    else if (source?.materialAccountCode === "1270") cashPaidForPackagingMaterials += amount;
+    else cashPaidForRawMaterials += amount;
+  }
   const cashPaidForCapitalisedConversionCosts = inventoryTransactions
     .filter(entry => entry.date >= start && entry.date <= end && entry.type === "wip_conversion_cost" && ["1000", "1030"].includes(entry.settlementCode ?? ""))
     .reduce((sum, entry) => sum + (Number(entry.amount) || 0), 0);
   cashPaidForCarriageInwards += productionCostTotal("carriage_inwards");
   const cashPaidForDirectLabor = payments.filter(entry => affectsPayrollAccounts(entry) && entry.status === "paid" && entry.paidDate >= start && entry.paidDate <= end).reduce((sum, entry) => sum + (Number(entry.netPayAmount) || 0), 0);
-  const cashPaidForOtherProductionCosts = recordedOtherCosts + cashPaidForCapitalisedConversionCosts;
+  const cashPaidForOtherProductionCosts = recordedOtherCosts + cashPaidForCapitalisedConversionCosts + cashPaidForPayableConversionCosts;
   const cashPaidForOperatingExpenses = [...operatingCashExpenses.values()].reduce((sum, line) => sum + line.amount, 0);
   const cashPaidForPayeRemittances = payeRemittances.filter(entry => entry.paymentDate >= start && entry.paymentDate <= end).reduce((sum, entry) => sum + (Number(entry.amount) || 0), 0);
   const cashPaidForNssfRemittances = nssfRemittances.filter(entry => entry.paymentDate >= start && entry.paymentDate <= end).reduce((sum, entry) => sum + (Number(entry.amount) || 0), 0);
@@ -297,7 +309,7 @@ export function buildFinancialStatements(
   const receivedOrder = (name: string) => name === "Cash from Sales of Pads" ? 0 : name === "Cash from Sale of Materials" ? 1 : name === "Cash from Trainings" ? 2 : 3;
   const cashReceivedLines = [...cashReceived.values()].sort((a, b) => receivedOrder(a.name) - receivedOrder(b.name) || a.name.localeCompare(b.name));
   const totalCashReceived = cashReceivedLines.reduce((sum, line) => sum + line.amount, 0);
-  const totalCashPaid = cashPaidForRawMaterials + cashPaidForCarriageInwards + cashPaidForDirectLabor + cashPaidForOtherProductionCosts + cashPaidForOperatingExpenses + cashPaidForCreditExpenses + cashPaidForTaxes;
+  const totalCashPaid = cashPaidForRawMaterials + cashPaidForPackagingMaterials + cashPaidForCarriageInwards + cashPaidForDirectLabor + cashPaidForOtherProductionCosts + cashPaidForOperatingExpenses + cashPaidForCreditExpenses + cashPaidForTaxes;
   const cashInflows = totalCashReceived;
   const cashOutflows = totalCashPaid;
   const cashAdjustments = journals.filter(entry => entry.date >= start && entry.date <= end).reduce((sum, entry) => {
@@ -371,6 +383,7 @@ export function buildFinancialStatements(
     grantsAndDonationsReceived,
     totalCashReceived,
     cashPaidForRawMaterials,
+    cashPaidForPackagingMaterials,
     cashPaidForCarriageInwards,
     cashPaidForDirectLabor,
     cashPaidForOtherProductionCosts,

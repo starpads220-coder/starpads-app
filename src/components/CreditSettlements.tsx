@@ -6,6 +6,7 @@ import { db } from "@/lib/firebase";
 import { useAuth } from "@/lib/auth-context";
 import { useRealtimeCollection } from "@/hooks/use-firestore-query";
 import type { Journal, LedgerSource } from "@/lib/accounts";
+import { BankSelector } from "@/components/BankSelector";
 
 type Kind = "receivable" | "payable";
 const today = () => new Date().toISOString().slice(0, 10);
@@ -17,6 +18,7 @@ export function CreditSettlements({ kind, entries }: { kind: Kind; entries: Ledg
   const [amount, setAmount] = useState(0);
   const [date, setDate] = useState(today());
   const [cashCode, setCashCode] = useState("1000");
+  const [bankAccountId, setBankAccountId] = useState("baroda");
   const [reference, setReference] = useState("");
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState("");
@@ -43,6 +45,7 @@ export function CreditSettlements({ kind, entries }: { kind: Kind; entries: Ledg
         creditCode: kind === "receivable" ? liabilityCode : cashCode,
         description: `${kind === "receivable" ? "Customer receipt" : "Supplier payment"} for ${selected.entry.invoiceNumber || selected.entry.receiptRef || selected.entry.id}`,
         settlementKind, linkedTransactionId: selected.entry.id, referenceNumber: reference.trim(), createdBy: user.uid, createdAt: Timestamp.now(),
+        ...(cashCode === "1000" ? { bankAccountId } : {}),
       });
       setMessage(`${kind === "receivable" ? "Receipt" : "Payment"} recorded successfully.`);
       setSelectedId(""); setAmount(0); setReference("");
@@ -58,6 +61,7 @@ export function CreditSettlements({ kind, entries }: { kind: Kind; entries: Ledg
       <label className="text-sm">Settlement date<input required type="date" className="mt-1 w-full rounded-md border px-3 py-2" value={date} onChange={event => setDate(event.target.value)} /></label>
       <label className="text-sm">Amount (UGX)<input required type="number" min="1" max={selected?.outstanding} className="mt-1 w-full rounded-md border px-3 py-2" value={amount || ""} onChange={event => setAmount(Number(event.target.value) || 0)} /></label>
       <label className="text-sm">{kind === "receivable" ? "Received into" : "Paid from"}<select className="mt-1 w-full rounded-md border px-3 py-2" value={cashCode} onChange={event => setCashCode(event.target.value)}><option value="1000">Bank</option><option value="1030">Cash</option>{kind === "receivable" && <><option value="1010">Mobile Money [MTN]</option><option value="1020">Mobile Money [Airtel]</option></>}</select></label>
+      {cashCode === "1000" && <BankSelector value={bankAccountId} onChange={setBankAccountId} label={kind === "receivable" ? "Receive into bank" : "Pay from bank"} />}
       <label className="text-sm">Reference number<input required className="mt-1 w-full rounded-md border px-3 py-2" value={reference} onChange={event => setReference(event.target.value)} /></label>
       <div className="flex items-end"><button disabled={saving || !selected} className="w-full rounded-md bg-gray-900 px-4 py-2 text-sm font-medium text-white disabled:opacity-50">{saving ? "Saving..." : kind === "receivable" ? "Receive Payment" : "Pay Supplier"}</button></div>
     </form>

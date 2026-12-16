@@ -28,6 +28,7 @@ export function CashFlowStatementTab({ statement, start, end }: { statement: Fin
         {total("Total Cash Received", statement.totalCashReceived)}
         {expandable("Cash paid", -statement.totalCashPaid, paidOpen, () => setPaidOpen(open => !open))}
         {row("Cash paid for Purchases of Raw Materials", -statement.cashPaidForRawMaterials, "paid-materials", paidOpen ? "" : "hidden print:table-row")}
+        {row("Cash paid for Packaging Materials", -statement.cashPaidForPackagingMaterials, "paid-packaging", paidOpen ? "" : "hidden print:table-row")}
         {row("Cash paid for Carriage Inwards", -statement.cashPaidForCarriageInwards, "paid-carriage", paidOpen ? "" : "hidden print:table-row")}
         {row("Cash paid for Direct Labor", -statement.cashPaidForDirectLabor, "paid-labor", paidOpen ? "" : "hidden print:table-row")}
         {row("Cash paid for other production costs", -statement.cashPaidForOtherProductionCosts, "paid-production", paidOpen ? "" : "hidden print:table-row")}

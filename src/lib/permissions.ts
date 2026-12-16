@@ -27,7 +27,7 @@ export const ROLE_ROUTES: Record<EmployeeRole, string[]> = {
   ],
   WORKER: [],
   STORE_MANAGER: ["/storage", "/inventory"],
-  SALES_STAFF: ["/sales", "/production"],
+  SALES_STAFF: ["/sales", "/production", "/storage"],
   FINANCE: ["/payments", "/analytics", "/banking", "/expenses", "/inventory"],
   FINANCIAL_MANAGER: [
     "/production",

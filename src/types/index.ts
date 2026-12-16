@@ -166,6 +166,7 @@ export interface Batch {
 
 export interface SaleTransaction {
   accounting?: import("@/lib/accounts").AccountingSelection;
+  bankAccountId?: string;
   id: string;
   date: string;
   invoiceNumber?: string;
@@ -273,6 +274,7 @@ export interface ProductionStage {
 }
 export interface Payment {
   id: string;
+  bankAccountId?: string;
   employeeId: string;
   paidDate: string;
   amountUgx: number;
@@ -326,6 +328,7 @@ export interface ProductionTargetVersion {
 
 export interface PayeRemittance {
   id: string;
+  bankAccountId?: string;
   paymentDate: string;
   returnPeriod: string;
   amount: number;
@@ -339,6 +342,7 @@ export interface PayeRemittance {
 
 export interface NssfRemittance {
   id: string;
+  bankAccountId?: string;
   paymentDate: string;
   returnPeriod: string;
   amount: number;

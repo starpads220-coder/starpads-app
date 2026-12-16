@@ -31,6 +31,7 @@ import { usePayeSettings } from "@/hooks/use-paye-settings";
 import { calculateProgressivePaye, computeNssfAtRate } from "@/lib/deductions";
 import { CreditSettlements } from "@/components/CreditSettlements";
 import { AccountingImpactPreview } from "@/components/accounts/AccountingImpactPreview";
+import { BankSelector } from "@/components/BankSelector";
 import { accountingImpactIsBalanced, expenseAccountingImpact } from "@/lib/accounting-impact";
 
 type AnalyticsPeriod = "day" | "week" | "month" | "12months" | "custom";
@@ -138,6 +139,7 @@ export default function ExpensesPage() {
     dueDate: "",
     initialPaymentAmount: 0,
     initialSettlementCode: "1000",
+    bankAccountId: "baroda",
   });
 
   const { data: expenseRecords, isLoading: loading, isError: expensesError } = useCollectionQuery<Expense>(
@@ -339,13 +341,14 @@ export default function ExpensesPage() {
         paymentStatus: isUnpaidExpense ? (initialPayment > 0 ? "partial" : "unpaid") : "paid",
         amountPaid: initialPayment,
         initialSettlementCode: isUnpaidExpense ? form.initialSettlementCode : validatedAccounting.settlementCode,
+        bankAccountId: form.bankAccountId,
         amountUgx: calculatedAmount,
         ...payrollFields,
         createdAt: Timestamp.now(),
       });
       setForm({
         date: new Date().toISOString().split("T")[0],
-        description: "", amountUgx: 0, unitCost: 0, itemCount: 1, labourTotalPayments: 0, paidBy: "", receiptRef: "", employeeId: "", supplierName: "", dueDate: "", initialPaymentAmount: 0, initialSettlementCode: "1000",
+        description: "", amountUgx: 0, unitCost: 0, itemCount: 1, labourTotalPayments: 0, paidBy: "", receiptRef: "", employeeId: "", supplierName: "", dueDate: "", initialPaymentAmount: 0, initialSettlementCode: "1000", bankAccountId: "baroda",
       });
       setFormSuccess(true);
       setAccounting({ ...emptyAccounting(), accountGroup: "Expenses" });
@@ -521,6 +524,7 @@ export default function ExpensesPage() {
       <form onSubmit={handleSubmit} className="bg-white rounded-lg shadow-sm border border-gray-200 p-6 space-y-4">
         <h2 className="text-lg font-semibold">Expense Entry</h2>
         <AccountingFields value={accounting} onChange={setAccounting} kind="expense" />
+        {(accounting.settlementCode === "1000" || accounting.settlementCode === "2110" && form.initialPaymentAmount > 0 && form.initialSettlementCode === "1000") && <BankSelector value={form.bankAccountId} onChange={bankAccountId => setForm({ ...form, bankAccountId })} label="Pay from bank" />}
         <AccountingImpactPreview impact={expenseAccountingImpact(accounting, calculatedAmount, form.initialPaymentAmount, form.initialSettlementCode, isSalaryExpense ? { net: salaryNetPay, paye: salaryPayeResult.tax, employeeNssf: salaryEmployeeNssf, employerNssf: salaryEmployerNssf } : undefined)} />
         {depreciationLikeRecords.length > 0 && <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900"><p className="font-semibold">Existing depreciation-like records require review</p><p className="mt-1">These entries were not changed automatically: {depreciationLikeRecords.map(expense => `${expense.date} — ${expense.description || expense.id}`).join("; ")}.</p></div>}
         {formError && (

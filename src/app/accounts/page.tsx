@@ -16,6 +16,7 @@ import { IncomeStatementTab } from "@/components/accounts/IncomeStatementTab";
 import Link from "next/link";
 import { ACCOUNTS, ACCOUNT_GROUPS, PRODUCTION_COST_ENTRY_LINES, SETTLEMENT_CODES, buildAccounts, hasSavedProductionCostItem, productionCostItem, resolveAccounting, type LedgerSource, type Journal, type NssfRemittanceEntry, type ProductionCostEntry, type ProductionCostItem, type TaxEntry, type PayrollProductionEntry, type PayrollPaymentEntry, type PayeRemittanceEntry } from "@/lib/accounts";
 import { inventoryPosting, type InventoryTransaction } from "@/lib/inventory-accounting";
+import { BankSelector } from "@/components/BankSelector";
 import { buildFinancialStatements, type ConfirmedLaborPayment } from "@/lib/financial-statements";
 import { accountPeriodError, addCalendarDays, comparisonAccountPeriods, formatAccountDate, resolveAccountPeriod, todayInEat, type AccountPeriodKey } from "@/lib/account-period";
 import type { AccountsPdfSection } from "@/components/reports/AccountsStatementPDF";
@@ -35,9 +36,11 @@ export default function AccountsPage() {
   const [customStart, setCustomStart] = useState("");
   const [customEnd, setCustomEnd] = useState("");
   const [journal, setJournal] = useState({ date: todayInEat(), action: "add" as "add" | "deduct", category: "" as JournalCategory | "", itemCode: "", amount: "", description: "" });
+  const [journalBankId, setJournalBankId] = useState("baroda");
   const [editingJournalOffsetCode, setEditingJournalOffsetCode] = useState<string | null>(null);
   const [cashActivityOpen, setCashActivityOpen] = useState(false);
   const [productionCost, setProductionCost] = useState({ date: todayInEat(), item: "" as "" | ProductionCostItem, description: "", unitCost: "", quantity: "", amount: "", settlementCode: "" as "" | "1000" | "1030", reference: "", notes: "" });
+  const [productionBankId, setProductionBankId] = useState("baroda");
   const [editingProductionCostId, setEditingProductionCostId] = useState<string | null>(null);
   const [taxEntry, setTaxEntry] = useState({ date: todayInEat(), description: "", amount: "" });
   const [editingTaxId, setEditingTaxId] = useState<string | null>(null);
@@ -138,6 +141,7 @@ export default function AccountsPage() {
   const selectedJournalBalance = selectedJournalLine?.accountCode ? journalBalanceReport.rows.find(row => row.code === selectedJournalLine.accountCode)?.balance ?? 0 : 0;
   const resetJournalForm = () => {
     setJournal({ date: todayInEat(), action: "add", category: "", itemCode: "", amount: "", description: "" });
+    setJournalBankId("baroda");
     setEditingJournalId(null);
     setEditingJournalOffsetCode(null);
   };
@@ -176,7 +180,7 @@ export default function AccountsPage() {
     if (view === "cashflow") return [
       { title: "Opening Cash", rows: [{ label: `Opening Cash at ${formatAccountDate(start)}`, amount: statements.beginningCashBalance, emphasis: "total" }] },
       { title: "A. Cash Flows from Operating Activities — Cash Received", rows: [...statements.cashReceivedLines.map(line => ({ label: line.name, amount: line.amount })), { label: "Total Cash Received", amount: statements.totalCashReceived, emphasis: "total" }] },
-      { title: "A. Cash Flows from Operating Activities — Cash Paid", rows: [{ label: "Purchases of Raw Materials", amount: -statements.cashPaidForRawMaterials }, { label: "Carriage Inwards", amount: -statements.cashPaidForCarriageInwards }, { label: "Direct Labor", amount: -statements.cashPaidForDirectLabor }, { label: "Other production costs", amount: -statements.cashPaidForOtherProductionCosts }, { label: "Operating Expenses", amount: -statements.cashPaidForOperatingExpenses }, ...statements.operatingExpenseCashLines.map(line => ({ label: `  ${line.name}`, amount: -line.amount })), { label: "Taxes", amount: -statements.cashPaidForTaxes }, { label: "Total Cash Paid", amount: -statements.totalCashPaid, emphasis: "total" }, { label: "Net Cash from Operating Activities", amount: statements.operatingCashFlow, emphasis: "grand" }] },
+      { title: "A. Cash Flows from Operating Activities — Cash Paid", rows: [{ label: "Purchases of Raw Materials", amount: -statements.cashPaidForRawMaterials }, { label: "Packaging Materials", amount: -statements.cashPaidForPackagingMaterials }, { label: "Carriage Inwards", amount: -statements.cashPaidForCarriageInwards }, { label: "Direct Labor", amount: -statements.cashPaidForDirectLabor }, { label: "Other production costs", amount: -statements.cashPaidForOtherProductionCosts }, { label: "Operating Expenses", amount: -statements.cashPaidForOperatingExpenses }, ...statements.operatingExpenseCashLines.map(line => ({ label: `  ${line.name}`, amount: -line.amount })), { label: "Taxes", amount: -statements.cashPaidForTaxes }, { label: "Total Cash Paid", amount: -statements.totalCashPaid, emphasis: "total" }, { label: "Net Cash from Operating Activities", amount: statements.operatingCashFlow, emphasis: "grand" }] },
       { title: "Non-cash Reconciliation Note", rows: [{ label: "Depreciation included in Net Income with no cash effect", amount: statements.nonCashAdjustments }] },
       { title: "B. Cash Flows from Investing Activities", rows: [...statements.investingCashLines.map(line => ({ label: line.name, amount: line.amount })), { label: "Net Cash from Investing Activities", amount: statements.investingCashFlow, emphasis: "total" }] },
       { title: "C. Financial Cash Movements", rows: [...statements.financingCashLines.map(line => ({ label: line.name, amount: line.amount })), { label: "Net Cash from Financial Cash Movements", amount: statements.financingCashFlow, emphasis: "total" }] },
@@ -235,7 +239,7 @@ export default function AccountsPage() {
       const debitCode = itemIsDebit ? itemCode : offsetCode;
       const creditCode = itemIsDebit ? offsetCode : itemCode;
       if (creditCode === "1000") {
-        const availableBank = journalBalanceReport.rows.find(row => row.code === "1000")?.balance ?? 0;
+        const availableBank = journalBalanceReport.bankBalances[journalBankId] ?? 0;
         if (amount > availableBank + 0.005) throw new Error(`Deduction blocked: Bank has ${money(availableBank)} available as at ${journal.date}.`);
       }
       const wasEditing = Boolean(editingJournalId);
@@ -249,6 +253,7 @@ export default function AccountsPage() {
         simplifiedItemCode: itemCode,
         simplifiedOffsetCode: offsetCode,
         simplifiedAction: journal.action,
+        ...([debitCode, creditCode].includes("1000") ? { bankAccountId: journalBankId } : {}),
       };
       if (editingJournalId) {
         await updateDoc(doc(db, "accountJournals", editingJournalId), entry);
@@ -267,6 +272,7 @@ export default function AccountsPage() {
       return;
     }
     setJournal({ date: entry.date, action: display.action ?? "add", category: display.category, itemCode: display.itemCode, amount: String(entry.amount), description: entry.description });
+    setJournalBankId(entry.bankAccountId ?? "baroda");
     setEditingJournalOffsetCode(display.offsetCode);
     setEditingJournalId(entry.id);
     setEntriesStatement("balance");
@@ -296,10 +302,11 @@ export default function AccountsPage() {
       if (/\bdirect\s*labou?r\b/i.test(description)) throw new Error("Direct Labor comes from production earnings, including accrued unpaid wages, and cannot be entered here.");
       const impact = productionCostAccountingImpact(PRODUCTION_COST_ENTRY_LINES.find(line => line.id === productionCost.item)?.accountCode ?? "", productionCost.settlementCode, amount);
       if (!accountingImpactIsBalanced(impact)) throw new Error("The production cost entry is incomplete or does not balance. Review the cost item, payment method and amount.");
-      const entry = { date: productionCost.date, item: productionCost.item as ProductionCostItem, description, amount, ...(isRawMaterialCost ? { unitCost: Number(productionCost.unitCost), quantity: Number(productionCost.quantity) } : {}), settlementCode: productionCost.settlementCode, reference: productionCost.reference.trim(), notes: productionCost.notes.trim() };
+      const entry = { date: productionCost.date, item: productionCost.item as ProductionCostItem, description, amount, ...(isRawMaterialCost ? { unitCost: Number(productionCost.unitCost), quantity: Number(productionCost.quantity) } : {}), settlementCode: productionCost.settlementCode, ...(productionCost.settlementCode === "1000" ? { bankAccountId: productionBankId } : {}), reference: productionCost.reference.trim(), notes: productionCost.notes.trim() };
       if (editingProductionCostId) await updateDoc(doc(db, "productionCosts", editingProductionCostId), entry);
       else await addDoc(collection(db, "productionCosts"), { ...entry, createdAt: Timestamp.now(), createdBy: userRole?.uid });
       setProductionCost({ date: todayInEat(), item: "", description: "", unitCost: "", quantity: "", amount: "", settlementCode: "", reference: "", notes: "" });
+      setProductionBankId("baroda");
       setEditingProductionCostId(null);
       setMessage(editingProductionCostId ? "Production cost updated successfully." : "Production cost recorded successfully.");
     } catch (error) { setMessage(error instanceof Error ? error.message : "Unable to save production cost."); }
@@ -308,6 +315,7 @@ export default function AccountsPage() {
   function editProductionCost(entry: ProductionCostEntry) {
     const item = productionCostItem(entry);
     setProductionCost({ date: entry.date, item, description: entry.description, unitCost: item === "purchases_raw_materials" ? String(entry.unitCost ?? entry.amount) : "", quantity: item === "purchases_raw_materials" ? String(entry.quantity ?? 1) : "", amount: String(entry.amount), settlementCode: entry.settlementCode, reference: entry.reference ?? "", notes: entry.notes ?? "" });
+    setProductionBankId(entry.bankAccountId ?? "baroda");
     setEditingProductionCostId(entry.id);
     setEntriesStatement("income"); setView("entries"); setMessage("");
   }
@@ -398,6 +406,7 @@ export default function AccountsPage() {
           <span className="hidden sm:block" aria-hidden="true" />
           <label className="sm:col-span-2">Cost Name / Description<input required maxLength={200} className={input} value={productionCost.description} onChange={e => setProductionCost({ ...productionCost, description: e.target.value })} /></label>
           <label>Payment Method<select required className={input} value={productionCost.settlementCode} onChange={e => setProductionCost({ ...productionCost, settlementCode: e.target.value as "" | "1000" | "1030" })}><option value="">Select payment method...</option><option value="1030">Cash</option><option value="1000">Bank</option></select></label>
+          {productionCost.settlementCode === "1000" && <BankSelector value={productionBankId} onChange={setProductionBankId} label="Pay from bank" />}
           <label>Reference (optional)<input maxLength={120} className={input} value={productionCost.reference} onChange={e => setProductionCost({ ...productionCost, reference: e.target.value })} /></label>
           <label className="sm:col-span-2">Notes (optional)<input maxLength={500} className={input} value={productionCost.notes} onChange={e => setProductionCost({ ...productionCost, notes: e.target.value })} /></label>
         </div>
@@ -436,6 +445,7 @@ export default function AccountsPage() {
         <label>Category<select required className={input} value={journal.category} onChange={e => { const category = e.target.value as JournalCategory | ""; setJournal(previous => ({ ...previous, category, itemCode: "" })); setEditingJournalOffsetCode(null); }}><option value="">Select category...</option>{(Object.keys(JOURNAL_STRUCTURE) as JournalCategory[]).map(category => <option key={category} value={category}>{category}</option>)}</select></label>
         <label>Item<select required disabled={!journal.category} className={`${input} disabled:bg-gray-100 disabled:text-gray-500`} value={journal.itemCode} onChange={e => setJournal(previous => ({ ...previous, itemCode: e.target.value }))}><option value="">{journal.category ? "Select item..." : "Select a category first"}</option>{journalItemGroups.map(section => <optgroup key={section.label} label={section.label}>{section.lines.map(line => <option key={line.code} value={line.accountCode ?? ""}>{line.name}</option>)}</optgroup>)}</select></label>
         <label className="sm:col-span-2">Description<input required className={input} value={journal.description} onChange={e => setJournal({ ...journal, description: e.target.value })} /></label>
+        {(journal.itemCode === "1000" || journalOffsetCode === "1000") && <BankSelector value={journalBankId} onChange={setJournalBankId} />}
       </div>
       <AccountingImpactPreview impact={journalImpact} />
       {selectedJournalLine?.accountCode === "1630" && <p className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-sm text-blue-900">Machinery and Equipment uses <strong>Cash in Bank – Operating Bank</strong> as its automatic offset. Adding machinery debits Machinery and Equipment and credits Bank; deducting machinery reverses those accounts. A purchase is reported as an investing cash outflow.</p>}

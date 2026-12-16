@@ -12,6 +12,8 @@ import {
   updateDoc,
   deleteDoc,
   writeBatch,
+  getDoc,
+  getDocs,
   onSnapshot,
   orderBy,
   query,
@@ -47,7 +49,9 @@ import { isEmployeeActive } from "@/lib/employees";
 import { downloadResponse } from "@/lib/file-download";
 import { CreditSettlements } from "@/components/CreditSettlements";
 import { AccountingImpactPreview } from "@/components/accounts/AccountingImpactPreview";
+import { BankSelector } from "@/components/BankSelector";
 import { accountingImpactIsBalanced, saleAccountingImpact } from "@/lib/accounting-impact";
+import { inventoryHistoryIssue, validateInventoryTransaction, type InventoryTransaction } from "@/lib/inventory-accounting";
 
 const SalesCharts = dynamic(() => import("@/components/sales/SalesCharts"), {
   ssr: false,
@@ -233,6 +237,7 @@ export default function SalesPage() {
     dueDate: "",
     initialPaymentAmount: 0,
     initialSettlementCode: "1000",
+    bankAccountId: "baroda",
   });
 
   const [recentSale, setRecentSale] = useState<{
@@ -579,7 +584,7 @@ export default function SalesPage() {
       if (isCreditSale && form.initialPaymentAmount > totalAmount) throw new Error("The initial payment cannot exceed the sale total.");
       const initialPayment = isCreditSale ? Math.max(0, form.initialPaymentAmount) : totalAmount;
       if (!accountingImpactIsBalanced(saleAccountingImpact(validatedAccounting, totalAmount, initialPayment, form.initialSettlementCode))) throw new Error("The sale accounting entry is incomplete or does not balance. Review the selected accounts and amounts.");
-      const saleData = { ...(isCustomSale ? formWithoutOtherSubcategories : formWithoutSalesperson), ...(form.saleType === "GRANTS_DONATIONS" && !isCustomSale ? { invoiceNumber: "" } : {}), ...(form.saleType === "PAD_TRAINING" && !isCustomSale ? { customerType: "RETAIL" as CustomerType } : {}), ...(["GRANTS_DONATIONS", "PAD_TRAINING"].includes(form.saleType) && !isCustomSale ? {} : { salespersonId }), ...(isCustomSale ? { saleType: "SALE_OF_PADS" as SaleType } : {}), batchRef, quantitySold, unitPrice, totalAmount, paymentMethod: paymentMethodFromSettlement(validatedAccounting.settlementCode), paymentStatus: isCreditSale ? (initialPayment > 0 ? "partial" as const : "unpaid" as const) : "paid" as const, amountReceived: initialPayment, initialSettlementCode: isCreditSale ? form.initialSettlementCode : validatedAccounting.settlementCode, dueDate: isCreditSale ? form.dueDate : "", accounting: validatedAccounting };
+      const saleData = { ...(isCustomSale ? formWithoutOtherSubcategories : formWithoutSalesperson), ...(form.saleType === "GRANTS_DONATIONS" && !isCustomSale ? { invoiceNumber: "" } : {}), ...(form.saleType === "PAD_TRAINING" && !isCustomSale ? { customerType: "RETAIL" as CustomerType } : {}), ...(["GRANTS_DONATIONS", "PAD_TRAINING"].includes(form.saleType) && !isCustomSale ? {} : { salespersonId }), ...(isCustomSale ? { saleType: "SALE_OF_PADS" as SaleType } : {}), batchRef, quantitySold, unitPrice, totalAmount, paymentMethod: paymentMethodFromSettlement(validatedAccounting.settlementCode), paymentStatus: isCreditSale ? (initialPayment > 0 ? "partial" as const : "unpaid" as const) : "paid" as const, amountReceived: initialPayment, initialSettlementCode: isCreditSale ? form.initialSettlementCode : validatedAccounting.settlementCode, bankAccountId: form.bankAccountId, dueDate: isCreditSale ? form.dueDate : "", accounting: validatedAccounting };
       let createdSaleId = "";
       if (editingId) {
         const originalSale = transactions.find((transaction) => transaction.id === editingId);
@@ -587,6 +592,29 @@ export default function SalesPage() {
         const originalMovements = linkedStockOutsForSale(originalSale);
         const stockChanged = saleAffectsStock(originalSale) !== isPadSale
           || (isPadSale && (originalSale.batchRef !== batchRef || originalSale.packSize !== form.packSize || originalSale.quantitySold !== quantitySold));
+        const costRef = originalSale.inventoryCostEntryId ? doc(db, "inventoryTransactions", originalSale.inventoryCostEntryId) : null;
+        const originalCostSnapshot = costRef ? await getDoc(costRef) : null;
+        if (costRef && (!originalCostSnapshot?.exists() || originalCostSnapshot.data().linkedSaleId !== editingId
+          || originalCostSnapshot.data().type !== "finished_goods_sale")) {
+          throw new Error("The linked inventory cost entry needs reconciliation before this sale can be edited.");
+        }
+        if (costRef && isPadSale && originalSale.packVariant !== form.packVariant) {
+          throw new Error("The product variant of a dispatched sale requires inventory reconciliation before editing.");
+        }
+        const costChanged = !!costRef && (stockChanged || originalSale.date !== form.date);
+        const updatedCost = costChanged && isPadSale && originalCostSnapshot ? {
+          ...originalCostSnapshot.data() as InventoryTransaction,
+          date: form.date,
+          batchRef,
+          quantity: quantitySold * PACK_SIZES[form.packSize],
+          amount: quantitySold * PACK_SIZES[form.packSize] * Number(originalCostSnapshot.data()!.unitCost),
+        } : null;
+        if (updatedCost && costRef) {
+          const inventoryRows = (await getDocs(collection(db, "inventoryTransactions"))).docs.map(snapshot => ({ ...snapshot.data(), id: snapshot.id } as InventoryTransaction));
+          validateInventoryTransaction(updatedCost, inventoryRows, costRef.id);
+          const issue = inventoryHistoryIssue([...inventoryRows.filter(row => row.id !== costRef.id), { ...updatedCost, id: costRef.id }]);
+          if (issue) throw new Error(issue);
+        }
         const saleUpdate = {
           ...saleData,
           ...(["GRANTS_DONATIONS", "PAD_TRAINING"].includes(form.saleType) ? { salespersonId: deleteField() } : {}),
@@ -607,6 +635,11 @@ export default function SalesPage() {
             if (quantitySold > available) throw new Error(`Only ${available.toLocaleString()} ${form.packSize.toLowerCase().replaceAll("_", " ")} packs are available in this batch.`);
           }
           const atomicWrite = writeBatch(db);
+          if (costRef) {
+            if (updatedCost) atomicWrite.update(costRef, { date: updatedCost.date, batchRef: updatedCost.batchRef,
+              quantity: updatedCost.quantity, amount: updatedCost.amount });
+            else atomicWrite.delete(costRef);
+          }
           originalMovements.forEach((movement) => atomicWrite.delete(doc(db, "stockOuts", movement.id)));
           let nextStockOutIds: string[] = [];
           if (isPadSale) {
@@ -626,7 +659,13 @@ export default function SalesPage() {
             });
             nextStockOutIds = [stockOutRef.id];
           }
-          atomicWrite.update(doc(db, "saleTransactions", editingId), { ...saleUpdate, stockOutIds: nextStockOutIds, stockStatus: isPadSale ? "recorded" : "pending" });
+          atomicWrite.update(doc(db, "saleTransactions", editingId), { ...saleUpdate, stockOutIds: nextStockOutIds,
+            stockStatus: isPadSale ? "recorded" : "pending", ...(!isPadSale && costRef ? { inventoryCostEntryId: deleteField() } : {}) });
+          await atomicWrite.commit();
+        } else if (updatedCost && costRef) {
+          const atomicWrite = writeBatch(db);
+          atomicWrite.update(costRef, { date: updatedCost.date });
+          atomicWrite.update(doc(db, "saleTransactions", editingId), saleUpdate);
           await atomicWrite.commit();
         } else {
           await updateDoc(doc(db, "saleTransactions", editingId), saleUpdate);
@@ -680,6 +719,7 @@ export default function SalesPage() {
         dueDate: "",
         initialPaymentAmount: 0,
         initialSettlementCode: "1000",
+        bankAccountId: "baroda",
       });
       setFormSuccess(true);
       setFormSuccessMessage("Sale recorded successfully.");
@@ -718,6 +758,7 @@ export default function SalesPage() {
       dueDate: t.dueDate || "",
       initialPaymentAmount: t.amountReceived || 0,
       initialSettlementCode: t.initialSettlementCode || "1000",
+      bankAccountId: t.bankAccountId || "baroda",
     });
     setPadsInput(t.accounting?.accountCode.startsWith("custom:") || !t.saleType || t.saleType === "SALE_OF_PADS" ? t.quantitySold * PACK_SIZES[t.packSize] : 0);
     setActiveTab("entry");
@@ -749,6 +790,14 @@ export default function SalesPage() {
     setDeletingSaleId(id);
     try {
       const atomicWrite = writeBatch(db);
+      if (sale.inventoryCostEntryId) {
+        const costRef = doc(db, "inventoryTransactions", sale.inventoryCostEntryId);
+        const cost = await getDoc(costRef);
+        if (!cost.exists() || cost.data().type !== "finished_goods_sale" || cost.data().linkedSaleId !== id) {
+          throw new Error("The linked inventory cost entry needs reconciliation before deleting this sale.");
+        }
+        atomicWrite.delete(costRef);
+      }
       linkedMovements.forEach((movement) => atomicWrite.delete(doc(db, "stockOuts", movement.id)));
       atomicWrite.delete(doc(db, "saleTransactions", id));
       await atomicWrite.commit();
@@ -1486,6 +1535,7 @@ export default function SalesPage() {
                     dueDate: "",
                     initialPaymentAmount: 0,
                     initialSettlementCode: "1000",
+                    bankAccountId: "baroda",
                   });
                   setFormError("");
                 }}
@@ -1503,6 +1553,7 @@ export default function SalesPage() {
             if (saleType) setForm((current) => ({ ...current, saleType, ...(saleType === "GRANTS_DONATIONS" ? { salespersonId: "", invoiceNumber: "" } : {}), ...(saleType === "PAD_TRAINING" ? { salespersonId: "", customerType: "RETAIL" } : {}), ...(isCustomSale && !accounting.accountCode.startsWith("custom:") ? { materialType: "" as const, materialQuantity: 0, trainingDays: 0, grantAmount: 0 } : {}), ...(!isCustomSale && current.materialType === "" ? { materialType: "PUL" as const } : {}) }));
           }} kind="sale" />
           <AccountingImpactPreview impact={saleAccountingImpact(accounting, totalAmount, form.initialPaymentAmount, form.initialSettlementCode)} />
+          {(accounting.settlementCode === "1000" || accounting.settlementCode === "1100" && form.initialPaymentAmount > 0 && form.initialSettlementCode === "1000") && <BankSelector value={form.bankAccountId} onChange={bankAccountId => setForm({ ...form, bankAccountId })} label="Receive into bank" />}
           {formError && (
             <div className="bg-red-50 border border-red-200 text-red-700 text-sm p-4 rounded-xl">
               {formError}

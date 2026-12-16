@@ -5,6 +5,9 @@ export const cashAccounts = ACCOUNTS.filter(account => SETTLEMENT_CODES.includes
 export const isBankCode = (code: string) => bankAccounts.some(account => account.code === code);
 export const isCashCode = (code: string) => cashAccounts.some(account => account.code === code);
 export const isMoneyCode = (code: string) => isBankCode(code) || isCashCode(code);
+export const DEFAULT_BANK_ID = "baroda";
+export interface BankInstitution { id: string; name: string; nameKey: string; active: boolean; createdAt?: unknown; createdBy?: string }
+export const DEFAULT_BANK: BankInstitution = { id: DEFAULT_BANK_ID, name: "Bank of Baroda", nameKey: "bank of baroda", active: true };
 export const DEFAULT_BANK_NAMES = ["Bank of Baroda", "Bank of Africa"] as const;
 export const CUSTOM_BANK_VALUE = "__other__";
 /** Single configurable offset for new standalone deposits. */
@@ -28,9 +31,10 @@ export function isCashToBank(entry: Journal) {
   return entry.bankingKind === "transfer" && isCashCode(entry.creditCode) && isBankCode(entry.debitCode);
 }
 
-export function validateTransfer(fromCode: string, toCode: string, amount: number, available: number) {
+export function validateTransfer(fromCode: string, toCode: string, amount: number, available: number, fromBankAccountId?: string, toBankAccountId?: string) {
   if (!isMoneyCode(fromCode) || !isMoneyCode(toCode)) throw new Error("Select an existing Bank or Cash account for both sides.");
-  if (fromCode === toCode || isBankCode(fromCode) === isBankCode(toCode)) throw new Error("Transfer between different Bank and Cash accounts.");
+  if (!isBankCode(fromCode) && !isBankCode(toCode)) throw new Error("Select a Bank account on one side of the transfer.");
+  if (fromCode === toCode && (!isBankCode(fromCode) || !fromBankAccountId || !toBankAccountId || fromBankAccountId === toBankAccountId)) throw new Error("Select different source and destination accounts.");
   if (!Number.isFinite(amount) || amount <= 0) throw new Error("Enter an amount greater than zero.");
   if (amount > available + 0.005) throw new Error("The transfer amount exceeds the available balance of the source account.");
 }
