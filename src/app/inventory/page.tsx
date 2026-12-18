@@ -6,9 +6,12 @@ import { RouteGuard } from "@/components/auth/RouteGuard";
 import { useAuth } from "@/lib/auth-context";
 import { db } from "@/lib/firebase";
 import { BankSelector } from "@/components/BankSelector";
+import { ReportCard } from "@/components/reports/ReportCard";
+import type { PeriodSelection } from "@/components/reports/PeriodSelector";
 import { useRealtimeCollection } from "@/hooks/use-firestore-query";
 import { MATERIAL_CATALOG, materialDefinition, unitLabel } from "@/lib/material-catalog";
 import { inventoryHistoryIssue, inventoryPayableSources, inventoryPositions, inventoryTypeLabel, validateInventoryTransaction, type InventoryTransaction, type InventoryTransactionType } from "@/lib/inventory-accounting";
+import { buildInventoryReport } from "@/lib/inventory-report";
 import type { Batch, ProductionEntry } from "@/types";
 
 type Tab = "overview" | "materials" | "production" | "completed" | "finished" | "adjustments" | "history";
@@ -160,6 +163,18 @@ export default function ManufacturingInventoryPage() {
       setMessage("Opening inventory entry updated successfully.");
     } catch (cause) { setMessage(cause instanceof Error ? cause.message : "Opening entry could not be updated."); }
     finally { setSaving(false); }
+  }
+
+  async function generateInventoryReport({ startDate, endDate }: PeriodSelection) {
+    if (inventory.loading || inventory.error || inventory.fromCache || inventory.hasPendingWrites) {
+      throw new Error("Wait for inventory records to finish synchronizing before downloading the report.");
+    }
+    const report = buildInventoryReport(inventory.data, startDate, endDate);
+    const [{ pdf }, { InventoryPDF }] = await Promise.all([
+      import("@react-pdf/renderer"), import("@/components/reports/InventoryPDF"),
+    ]);
+    const blob = await pdf(<InventoryPDF report={report} />).toBlob();
+    return { blob, filename: `Inventory-Report_${startDate}_to_${endDate}.pdf` };
   }
 
   async function save(event: FormEvent) {
@@ -321,6 +336,7 @@ export default function ManufacturingInventoryPage() {
     {tab === "finished" && <div className="space-y-4"><DataTable headers={["Pad / Product", "Available Units", "Average Unit Cost", "Inventory Value"]} rows={Object.entries(position.finishedByProduct).filter(([, row]) => row.quantity !== 0 || row.value !== 0).map(([name, row]) => [name, row.quantity.toLocaleString(), money(row.quantity ? row.value / row.quantity : 0), money(row.value)])} /><HistoryTable entries={inventory.data.filter(entry => ["wip_to_finished", "finished_goods_opening", "finished_goods_sale", "finished_goods_loss"].includes(entry.type))} onEdit={canPost ? openEdit : undefined} onDelete={canPost && ["ADMIN", "FINANCE", "FINANCIAL_MANAGER"].includes(userRole?.role ?? "") ? removeEntry : undefined} saving={saving} /></div>}
     {tab === "adjustments" && <HistoryTable entries={inventory.data.filter(entry => ["raw_material_loss", "wip_wastage", "finished_goods_loss"].includes(entry.type))} onEdit={canPost ? openEdit : undefined} onDelete={canPost && ["ADMIN", "FINANCE", "FINANCIAL_MANAGER"].includes(userRole?.role ?? "") ? removeEntry : undefined} saving={saving} />}
     {tab === "history" && <HistoryTable entries={inventory.data} onEdit={canPost ? openEdit : undefined} onDelete={canPost && ["ADMIN", "FINANCE", "FINANCIAL_MANAGER"].includes(userRole?.role ?? "") ? removeEntry : undefined} saving={saving} />}
+    <ReportCard title="Inventory Report" subtitle="Materials, production value, finished goods, supplier payable, and period activity" eastAfricaDates onGenerate={generateInventoryReport} />
   </main></RouteGuard>;
 }
 

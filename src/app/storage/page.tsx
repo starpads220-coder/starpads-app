@@ -9,6 +9,9 @@ import {
   updateDoc,
   doc,
   getDocs,
+  getDocsFromServer,
+  query,
+  where,
   Timestamp,
 } from "firebase/firestore";
 import { db } from "@/lib/firebase";
@@ -27,6 +30,7 @@ import { ReportCard } from "@/components/reports/ReportCard";
 import type { PeriodSelection } from "@/components/reports/PeriodSelector";
 import { activeEmployeeOptions } from "@/lib/employees";
 import { buildStorageReport, buildWipReport } from "@/lib/storage-report";
+import { downloadBlob } from "@/lib/file-download";
 import { useAuth } from "@/lib/auth-context";
 import { WIP_KEYS, WIP_LABELS, WIP_VERSION, calculateWip } from "@/lib/wip";
 
@@ -93,6 +97,10 @@ export default function StoragePage() {
   const [wipCustomStart, setWipCustomStart] = useState("");
   const [wipCustomEnd, setWipCustomEnd] = useState("");
   const [wipBatchId, setWipBatchId] = useState("");
+  const [generatingWipReport, setGeneratingWipReport] = useState(false);
+  const [wipReportError, setWipReportError] = useState("");
+  const [wipPdf, setWipPdf] = useState<{ url: string; filename: string } | null>(null);
+  useEffect(() => () => { if (wipPdf) URL.revokeObjectURL(wipPdf.url); }, [wipPdf]);
 
 
   const [stockInForm, setStockInForm] = useState({
@@ -495,6 +503,38 @@ export default function StoragePage() {
     return { blob, filename: `Storage-Report_${startDate}_to_${endDate}.pdf` };
   }
 
+  async function handleGenerateWipReport() {
+    const { start, end } = getStoragePeriodBounds(wipPeriod, wipCustomStart, wipCustomEnd);
+    setWipReportError("");
+    setWipPdf(null);
+    setGeneratingWipReport(true);
+    try {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(start) || !/^\d{4}-\d{2}-\d{2}$/.test(end) || start > end) {
+        throw new Error("Choose a valid start and end date for the WIP report.");
+      }
+      const snapshot = await getDocsFromServer(query(collection(db, "productionEntries"), where("date", "<=", end)));
+      const entries = snapshot.docs.map(item => ({ id: item.id, ...item.data() } as ProductionEntry));
+      const report = buildWipReport(entries, start, end, wipBatchId || undefined);
+      const includedIds = new Set(report.includedIds);
+      const detail = entries.filter(entry => includedIds.has(entry.id));
+      const employeeNames = Object.fromEntries(employees.map(employee => [employee.id, employee.name]));
+      const batchNames = Object.fromEntries(batches.map(batch => [batch.id, batch.batchNumber]));
+      const batchName = wipBatchId ? batches.find(batch => batch.id === wipBatchId)?.batchNumber ?? wipBatchId : "All finished-pack batches";
+      const [{ pdf }, { WipPDF }] = await Promise.all([
+        import("@react-pdf/renderer"), import("@/components/reports/WipPDF"),
+      ]);
+      const blob = await pdf(<WipPDF report={report} entries={detail} period={`${start} to ${end}`}
+        batchName={batchName} batchNames={batchNames} employeeNames={employeeNames} />).toBlob();
+      const filename = `WIP-Report_${start}_to_${end}.pdf`;
+      setWipPdf({ url: URL.createObjectURL(blob), filename });
+      downloadBlob(blob, filename);
+    } catch (cause) {
+      setWipReportError(cause instanceof Error ? cause.message : "The WIP report could not be generated.");
+    } finally {
+      setGeneratingWipReport(false);
+    }
+  }
+
   return (
     <RouteGuard>
     <div className="space-y-6">
@@ -683,7 +723,7 @@ export default function StoragePage() {
               {(["today", "week", "month", "12months", "custom"] as const).map((p) => (
                 <button
                   key={p}
-                  onClick={() => setWipPeriod(p)}
+                  onClick={() => { setWipPeriod(p); setWipPdf(null); }}
                   className={`px-3 py-1.5 text-sm font-medium rounded-md ${
                     wipPeriod === p ? "bg-white shadow-sm text-gray-900" : "text-gray-500"
                   }`}
@@ -695,20 +735,30 @@ export default function StoragePage() {
           </div>
           {wipPeriod === "custom" && (
             <div className="flex items-center gap-2">
-              <input type="date" value={wipCustomStart} onChange={(e) => setWipCustomStart(e.target.value)}
+              <input type="date" value={wipCustomStart} onChange={(e) => { setWipCustomStart(e.target.value); setWipPdf(null); }}
                 className="px-2 py-1.5 border border-gray-300 rounded-md text-sm w-40" />
               <span className="text-xs text-gray-400">to</span>
-              <input type="date" value={wipCustomEnd} onChange={(e) => setWipCustomEnd(e.target.value)}
+              <input type="date" value={wipCustomEnd} onChange={(e) => { setWipCustomEnd(e.target.value); setWipPdf(null); }}
                 className="px-2 py-1.5 border border-gray-300 rounded-md text-sm w-40" />
             </div>
           )}
           <div className="rounded-lg border bg-white p-4">
             <label className="block text-sm font-medium text-gray-700">Production batch</label>
-            <select value={wipBatchId} onChange={(e) => setWipBatchId(e.target.value)} className="mt-1 w-full max-w-md rounded-md border border-gray-300 px-3 py-2 text-sm">
+            <select value={wipBatchId} onChange={(e) => { setWipBatchId(e.target.value); setWipPdf(null); }} className="mt-1 w-full max-w-md rounded-md border border-gray-300 px-3 py-2 text-sm">
               <option value="">All finished-pack batches</option>
               {batches.map(batch => <option key={batch.id} value={batch.id}>{batch.batchNumber}</option>)}
             </select>
             <p className="mt-2 text-xs text-gray-600">Pieces and pouches are pooled across all batches. Selecting a batch changes only the finished-pack output.</p>
+          </div>
+          <div className="rounded-lg border bg-white p-4">
+            <h3 className="font-semibold text-gray-900">Work in Progress Report</h3>
+            <p className="mt-1 text-sm text-gray-500">Download stage balances and production entries for the period and batch selected above.</p>
+            <button type="button" disabled={generatingWipReport} onClick={handleGenerateWipReport}
+              className="mt-3 rounded-md bg-gray-900 px-6 py-2 text-sm font-medium text-white disabled:opacity-50">
+              {generatingWipReport ? "Generating..." : "Download WIP PDF"}
+            </button>
+            {wipReportError && <p role="alert" className="mt-2 text-sm text-red-700">{wipReportError}</p>}
+            {wipPdf && <p role="status" className="mt-2 text-sm">PDF ready. <a href={wipPdf.url} download={wipPdf.filename} className="text-blue-700 underline">Save PDF</a>{" or "}<a href={wipPdf.url} target="_blank" rel="noopener noreferrer" className="text-blue-700 underline">open to print</a>.</p>}
           </div>
           {loadingProduction && <p role="status" className="text-sm text-gray-600">Loading production entries…</p>}
           {productionError && <p role="alert" className="text-sm text-red-700">Production entries could not be loaded: {productionError}</p>}

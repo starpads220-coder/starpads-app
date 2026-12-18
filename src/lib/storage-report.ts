@@ -62,10 +62,11 @@ export function buildStorageReport(
 }
 
 // All pre-packaging stages share one pool. Every batch must consume from that pool.
-export function buildWipReport(entries: ProductionEntry[], start: string, end: string) {
+export function buildWipReport(entries: ProductionEntry[], start: string, end: string, finishedBatchId?: string) {
   const rows = WIP_KEYS.map(key => ({ key, label: WIP_LABELS[key], opening: 0, added: 0, used: 0, closing: 0 }));
   let legacy = 0;
   let invalid = 0;
+  const includedIds: string[] = [];
   for (const entry of entries) {
     if (entry.date > end) continue;
     if (entry.wipVersion !== WIP_VERSION) {
@@ -83,7 +84,9 @@ export function buildWipReport(entries: ProductionEntry[], start: string, end: s
       invalid++;
       continue;
     }
+    if (entry.date >= start) includedIds.push(entry.id);
     for (const row of rows) {
+      if (row.key === "finishedPacks" && finishedBatchId && entry.batchRef !== finishedBatchId) continue;
       const amount = delta[row.key];
       if (entry.date < start) row.opening += amount;
       else if (amount > 0) row.added += amount;
@@ -91,5 +94,5 @@ export function buildWipReport(entries: ProductionEntry[], start: string, end: s
       row.closing += amount;
     }
   }
-  return { rows, legacy, invalid };
+  return { rows, legacy, invalid, includedIds };
 }
